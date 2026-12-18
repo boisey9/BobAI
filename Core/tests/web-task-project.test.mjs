@@ -105,6 +105,23 @@ describe("Web routes through real Core services with in-memory state", () => {
     await expect(core.saveTask("bobai", { operationId: "synthetic-approval-edit", expectedVersion: 1, status: "done" }, page.taskBinding, proposal.reviewTask.id))
       .rejects.toMatchObject({ code: "task_requires_approval" });
   });
+  it("keeps tasks usable with a maximum-size owner review and retains normal edit limits", async () => {
+    const { reviewTask } = await f.service.proposeDecision({
+      projectKey: "bobai", operationId: "large-owner-review", title: "Long decision",
+      proposal: "A".repeat(4000), reason: "B".repeat(2000),
+      actor: { interfaceId: "synthetic", surface: "codex" },
+    });
+    const page = await core.getTasks("bobai");
+    const review = page.tasks.find(item => item.id === reviewTask.id);
+    expect(review).toMatchObject({ editable: false, requiresApproval: true, description: reviewTask.description });
+    expect(review.description.length).toBeGreaterThan(2000);
+    expect(core.publicTask({ ...review, description: "A".repeat(6000) }).editable).toBe(false);
+    expect(() => core.publicTask({ ...review, description: "A".repeat(6001) })).toThrow();
+    expect(() => core.publicTask({ ...review, requiresApproval: false, description: "A".repeat(2001) })).toThrow();
+    const saved = await core.saveTask("bobai", mutation, page.taskBinding);
+    expect(saved.task.title).toBe(mutation.title);
+  });
+
   it("rejects a binding from another project or credential before sending a mutation", async () => {
     const page = await core.getTasks("bobai");
     await expect(core.saveTask("other", mutation, page.taskBinding)).rejects.toMatchObject({ code: "task_binding_changed" });

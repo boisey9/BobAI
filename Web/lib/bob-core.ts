@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ActivityItem,
   ContextPackage,
@@ -14,7 +15,7 @@ import type {
 import { TASK_ID } from "@/lib/task-contract";
 import { getOwnerTaskBinding, taskBindingMatches, getOwnerProjectBinding, projectBindingMatches } from "@/lib/session";
 import { publicProjectReadiness, publicProjectReceipt, type ProjectCreation, type ProjectReadiness, type ProjectReceipt } from "@/lib/project-contract";
-import { signOwnerCheckpointReview } from "@/lib/session";
+import { decisionBindingMatches, ownerDecisionBinding, signOwnerCheckpointReview } from "@/lib/session";
 import { CORE_ORIGIN, type CheckpointBody } from "@/lib/checkpoint-import-contract";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -137,10 +138,13 @@ export function readWorkbenchCore(path: string): Promise<Response> {
 
 // Do not forward the mutation API's internal owner ID or metadata to a browser.
 export function publicTask(task: TaskView & { metadata?: Record<string, unknown> }): TaskView {
+  // Reviews combine proposal and reason. They are read-only on the tasks page.
+  const requiresApproval = task?.requiresApproval === true || task?.metadata?.kind === "decision_review";
+  const maxDescription = requiresApproval ? 6_000 : 2_000;
   if (!task || !TASK_ID.test(task.id) || !TASK_ID.test(task.projectId)
       || !Number.isSafeInteger(task.version) || task.version < 1
       || typeof task.title !== "string" || !task.title.trim() || task.title.length > 180
-      || (task.description !== null && (typeof task.description !== "string" || task.description.length > 2_000))
+      || (task.description !== null && (typeof task.description !== "string" || task.description.length > maxDescription))
       || !["open", "in_progress", "blocked", "done", "cancelled"].includes(task.status)
       || !["low", "normal", "high", "critical"].includes(task.priority) || typeof task.source !== "string"
       || !validTimestamp(task.createdAt) || !validTimestamp(task.updatedAt)
@@ -148,7 +152,6 @@ export function publicTask(task: TaskView & { metadata?: Record<string, unknown>
       || (task.completedAt !== null && !validTimestamp(task.completedAt))) {
     throw new Error("Core returned invalid task details.");
   }
-  const requiresApproval = task.requiresApproval === true || task.metadata?.kind === "decision_review";
   return {
     id: task.id, projectId: task.projectId, version: task.version, title: task.title,
     description: task.description, status: task.status, priority: task.priority,
@@ -319,6 +322,26 @@ export async function getActivity(
   return response.activity;
 }
 
+const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type DecisionReview = {
+  project: string;
+  expectedProjectId: string;
+  expectedTitleHash: string;
+  taskId: string;
+  expectedVersion: number;
+  operationId: string;
+};
+
+function titleHash(title: string) {
+  return createHash("sha256").update(title, "utf8").digest("base64url");
+}
+
+function decisionBinding(input: DecisionReview) {
+  const { baseURL, token } = configuration();
+  return ownerDecisionBinding({ ...input, coreBaseURL: baseURL, coreCredential: token });
+}
+
 export async function getControlCenterAdmin(
   projectKey: string,
 ): Promise<ControlCenterAdminData> {
@@ -327,26 +350,52 @@ export async function getControlCenterAdmin(
     `/v1/control-center?${query.toString()}`,
   );
   if (result.selectedProject?.projectKey !== projectKey) throw new Error("Core returned an unexpected control workspace.");
-  return result;
+  if (!Array.isArray(result.approvals) || result.approvals.length > 50) throw new Error("Approval inbox unavailable.");
+  const expectedProjectId = result.selectedProject.id;
+  // An older Core may lack the revision or project ID. Keep the inbox readable without a form.
+  const approvals = await Promise.all(result.approvals.map(async approval => {
+    if (result.selectedProject.status !== "active" || !expectedProjectId || !PROJECT_ID.test(expectedProjectId)
+        || !TASK_ID.test(approval.id) || !Number.isSafeInteger(approval.version) || approval.version < 1
+        || !["open", "in_progress", "blocked"].includes(approval.status)
+        || !approval.decisionTitle?.trim() || !approval.proposal?.trim()) {
+      return { ...approval, review: null };
+    }
+    const operationId = crypto.randomUUID();
+    const expectedTitleHash = titleHash(approval.decisionTitle);
+    const binding = await decisionBinding({ project: projectKey, expectedProjectId, expectedTitleHash,
+      taskId: approval.id, expectedVersion: approval.version, operationId });
+    return { ...approval, review: { binding, operationId, expectedTitleHash } };
+  }));
+  return { ...result, approvals };
 }
 
-export async function resolveDecisionApproval(input: {
-  taskId: string;
-  project: string;
+export async function resolveDecisionApproval(input: DecisionReview & {
+  binding: string;
   action: "approve" | "reject";
   note?: string;
-}): Promise<{ resolution: string; decisionTitle: string }> {
-  return requestCore<{ resolution: string; decisionTitle: string }>(
-    `/v1/control-center/approvals/${encodeURIComponent(input.taskId)}`,
-    {
-      method: "POST",
-      body: {
-        project: input.project,
-        action: input.action,
-        ...(input.note ? { note: input.note } : {}),
-      },
-    },
+}) {
+  const { taskId, project, expectedProjectId, expectedVersion, operationId, action, note } = input;
+  if (!decisionBindingMatches(input.binding, await decisionBinding(input))) {
+    throw new CoreRequestError("Review changed.", 409, "approval_binding_changed");
+  }
+  // An older resolver ignores unknown fields. Never fall back to its unversioned endpoint.
+  const receipt = await requestCore<Record<string, unknown>>(
+    `/v1/control-center/approvals/${encodeURIComponent(taskId)}/review`,
+    { method: "POST", body: { project, expectedProjectId, expectedVersion, operationId, action,
+      ...(note ? { note } : {}) } },
   );
+  const resolution = action === "approve" ? "approved" : "rejected";
+  if (receipt.taskId !== taskId || receipt.projectId !== expectedProjectId ||
+      receipt.reviewedVersion !== expectedVersion || receipt.resolvedVersion !== expectedVersion + 1 ||
+      receipt.operationId !== operationId || typeof receipt.eventId !== "string" || !TASK_ID.test(receipt.eventId) ||
+      receipt.resolution !== resolution || typeof receipt.idempotent !== "boolean" ||
+      typeof receipt.requestId !== "string" || !receipt.requestId.trim() ||
+      typeof receipt.decisionTitle !== "string" || titleHash(receipt.decisionTitle) !== input.expectedTitleHash ||
+      (action === "approve" ? typeof receipt.decisionId !== "string" || !TASK_ID.test(receipt.decisionId)
+        : receipt.decisionId !== null)) {
+    throw new Error("Unconfirmed decision receipt.");
+  }
+  return { resolution, operationId };
 }
 
 export async function setInterfaceCredentialEnabled(input: {

@@ -98,10 +98,16 @@ test("owner passkey, revocation, approvals and workspace isolation", async ({
     exact: true,
   });
   await expect(approve.first()).toBeVisible();
-  await approve.first().click();
-  await expect(
-    page.getByText("Acceptance fixture was approved.", { exact: true }),
-  ).toBeVisible();
+  const review = page.getByRole("form", { name: "Acceptance fixture" });
+  const note = review.getByLabel("Optional owner note");
+  await note.fill("First line");
+  await note.press("End");
+  await note.press("Enter");
+  await expect(note).toHaveValue("First line\n");
+  await review.getByRole("button", { name: "Approve decision" }).press("Enter");
+  const outcome = page.getByText("Acceptance fixture was approved.", { exact: true });
+  await expect(outcome).toBeVisible();
+  await expect(outcome).toBeFocused();
   expect(errors).toEqual([]);
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page).toHaveURL(`${origin}/login`);

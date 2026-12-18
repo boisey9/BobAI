@@ -152,6 +152,8 @@ export type InterfaceCredentialSummary = {
 
 export type PendingApproval = {
   id: string;
+  version: number;
+  review?: { operationId: string; binding: string; expectedTitleHash: string } | null;
   title: string;
   decisionTitle: string;
   proposal: string;
@@ -172,7 +174,7 @@ export type OAuthConnections = {
 export type ControlCenterAdminData = {
   oauthConnections?: OAuthConnections;
   projects: ProjectItem[];
-  selectedProject: ProjectItem;
+  selectedProject: ProjectItem & { id?: string };
   interfaces: InterfaceCredentialSummary[];
   legacyCredentialCount: number;
   approvals: PendingApproval[];

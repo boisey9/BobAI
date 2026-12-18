@@ -8,6 +8,8 @@ import {
   type OperationInput,
 } from "./operations.js";
 
+import type { ContextFocusInput, FocusRows } from "./focus.js";
+import { TITLE_TRIM, titleKey } from "./title.js";
 import type {
   ActivityItem,
   CreateProjectInput,
@@ -180,6 +182,8 @@ function toActivity(row: ActivityRow): ActivityItem {
   };
 }
 
+export class ProjectOperationBindingError extends Error {}
+
 export class NeonSharedContextStore implements SharedContextStore {
   async listHandoffs(
     ownerId: string,
@@ -243,6 +247,15 @@ export class NeonSharedContextStore implements SharedContextStore {
     input: OperationInput,
     action: (store: SharedContextStore) => Promise<T>,
   ): Promise<T> {
+    return this.runProjectOperation(input, action);
+  }
+
+  // Owner reviews use the same project lock, receipt namespace and pinned
+  // connection as task operations. Check the selected key before even a replay.
+  async runProjectOperation<T extends { idempotent: boolean }>(
+    input: OperationInput & { expectedProjectKey?: string },
+    action: (store: NeonSharedContextStore, sql: NeonSharedContextStore["sql"]) => Promise<T>,
+  ): Promise<T> {
     // Request-scoped WebSocket connection; HTTP reads remain independent.
     const pool = observeDatabaseErrors(new Pool({
       connectionString: this.connectionString,
@@ -260,9 +273,12 @@ export class NeonSharedContextStore implements SharedContextStore {
       // Serialize only this owner's project. This also prevents concurrent legacy
       // title-based creates with different operation IDs from racing each other.
       const project = await client.query(
-        "SELECT id FROM public.bob_projects WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'active' FOR UPDATE",
+        "SELECT id, project_key FROM public.bob_projects WHERE owner_id = $1 AND id = $2 AND deleted_at IS NULL AND status = 'active' FOR UPDATE",
         [input.ownerId, input.projectId],
       );
+      if (input.expectedProjectKey !== undefined &&
+          project.rows[0]?.project_key?.toLowerCase() !== input.expectedProjectKey)
+        throw new ProjectOperationBindingError();
       if (!project.rows.length)
         throw new Error("Active workspace unavailable.");
       const prior = await client.query(
@@ -302,7 +318,7 @@ export class NeonSharedContextStore implements SharedContextStore {
           input.operationId,
           legacy.eventType,
         );
-      const response = await action(transaction);
+      const response = await action(transaction, sql);
       await client.query(
         "INSERT INTO public.bob_operation_receipts (owner_id, project_id, operation_id, request_fingerprint, kind, response) VALUES ($1, $2, $3, $4, $5, $6::jsonb)",
         [
@@ -333,6 +349,51 @@ export class NeonSharedContextStore implements SharedContextStore {
     const rows = (await this
       .sql`SELECT * FROM public.bob_tasks WHERE owner_id = ${ownerId} AND project_id = ${projectId} AND id = ${taskId} FOR UPDATE`) as TaskRow[];
     return rows[0] ? toTask(rows[0]) : null;
+  }
+
+  async readFocus(ownerId: string, projectKey: string, input: ContextFocusInput): Promise<FocusRows | null> {
+    const taskId = "taskId" in input ? input.taskId : null;
+    const taskTitle = "taskTitle" in input ? titleKey(input.taskTitle) : null;
+    const decisionTitle = input.decisionTitle ? titleKey(input.decisionTitle) : null;
+    // One statement gives all requested records the same PostgreSQL snapshot.
+    // Correlated lookups cannot see a replaced, archived or different project.
+    const [row] = (await this.sql`
+      SELECT
+        to_jsonb(ARRAY(
+          SELECT to_jsonb(t) FROM public.bob_tasks t
+          WHERE t.owner_id = p.owner_id AND t.project_id = p.id
+            AND (t.id = ${taskId}::uuid OR
+              (t.status <> 'cancelled' AND
+                lower(normalize(btrim(t.title, ${TITLE_TRIM}), NFC) COLLATE pg_catalog."unicode") = ${taskTitle}::text))
+          ORDER BY t.updated_at DESC, t.id LIMIT 2
+        )) AS tasks,
+        to_jsonb(ARRAY(
+          SELECT to_jsonb(d) FROM public.bob_decisions d
+          WHERE d.owner_id = p.owner_id AND d.project_id = p.id
+            AND d.status = 'active'
+            AND lower(normalize(btrim(d.title, ${TITLE_TRIM}), NFC) COLLATE pg_catalog."unicode") = ${decisionTitle}::text
+          ORDER BY d.updated_at DESC, d.id LIMIT 2
+        )) AS decisions,
+        to_jsonb(ARRAY(
+          SELECT to_jsonb(r) FROM public.bob_tasks r
+          WHERE r.owner_id = p.owner_id AND r.project_id = p.id
+            AND r.status IN ('open', 'in_progress', 'blocked')
+            AND r.metadata ->> 'kind' = 'decision_review'
+            AND jsonb_typeof(r.metadata -> 'decisionTitle') = 'string'
+            AND lower(normalize(btrim(r.metadata ->> 'decisionTitle', ${TITLE_TRIM}), NFC)
+              COLLATE pg_catalog."unicode") = ${decisionTitle}::text
+          ORDER BY r.updated_at DESC, r.id LIMIT 2
+        )) AS reviews
+      FROM public.bob_projects p
+      WHERE p.owner_id = ${ownerId} AND p.id = ${input.expectedProjectId}::uuid
+        AND p.project_key = ${projectKey} AND p.project_key <> 'personal'
+        AND p.status = 'active' AND p.deleted_at IS NULL
+    `) as Array<{ tasks: TaskRow[]; decisions: DecisionRow[]; reviews: TaskRow[] }>;
+    return row ? {
+      tasks: row.tasks.map(toTask),
+      decisions: row.decisions.map(toDecision),
+      reviews: row.reviews.map(toTask),
+    } : null;
   }
 
   async readTaskById(ownerId: string, projectId: string, taskId: string) {
@@ -544,6 +605,21 @@ export class NeonSharedContextStore implements SharedContextStore {
     return rows.map(toActivity);
   }
 
+  async findPendingReviewByTitle(ownerId: string, projectId: string, decisionTitle: string) {
+    const rows = (await this.sql`
+      SELECT * FROM public.bob_tasks
+      WHERE owner_id = ${ownerId} AND project_id = ${projectId}::uuid
+        AND status IN ('open', 'blocked', 'in_progress')
+        AND metadata ->> 'kind' = 'decision_review'
+        AND jsonb_typeof(metadata -> 'decisionTitle') = 'string'
+        AND lower(normalize(btrim(metadata ->> 'decisionTitle', ${TITLE_TRIM}), NFC)
+          COLLATE pg_catalog."unicode") = ${titleKey(decisionTitle)}
+      LIMIT 2 FOR UPDATE
+    `) as TaskRow[];
+    if (rows.length > 1) throw new SharedContextTaskAmbiguousError(decisionTitle);
+    return rows[0] ? toTask(rows[0]) : null;
+  }
+
   async findTaskByTitle(
     ownerId: string,
     projectId: string,
@@ -567,7 +643,7 @@ export class NeonSharedContextStore implements SharedContextStore {
       FROM public.bob_tasks
       WHERE owner_id = ${ownerId}
         AND project_id = ${projectId}
-        AND lower(trim(title)) = lower(trim(${title}))
+        AND lower(normalize(btrim(title, ${TITLE_TRIM}), NFC) COLLATE pg_catalog."unicode") = ${titleKey(title)}
         AND status <> 'cancelled'
       ORDER BY updated_at DESC
       LIMIT 2

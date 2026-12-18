@@ -268,7 +268,7 @@ function requiredAccess(request: Request): RequiredAccess | null {
 
   if (
     request.method === "POST" &&
-    /^\/v1\/control-center\/approvals\/[^/]+$/.test(url.pathname)
+    /^\/v1\/control-center\/approvals\/[^/]+(?:\/review)?$/.test(url.pathname)
   ) {
     return { scope: "decision:review", projectKey: null };
   }

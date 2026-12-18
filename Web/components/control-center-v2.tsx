@@ -1,4 +1,5 @@
 import { ConnectionsView } from "./connections-view";
+import { ApprovalForm } from "./approval-form";
 import type {
   ActivityItem,
   ControlCenterAdminData,
@@ -221,51 +222,30 @@ export function ControlCenterV2({
               <article className={styles.approvalCard} key={approval.id}>
                 <div className={styles.approvalTopline}>
                   <span>{approval.surface ?? approval.source}</span>
-                  <time dateTime={approval.createdAt}>
-                    {relativeTime(approval.createdAt)}
+                  {approval.review && <span>Version {approval.version}</span>}
+                  <time dateTime={approval.updatedAt}>
+                    {relativeTime(approval.updatedAt)}
                   </time>
                 </div>
-                <h3>{approval.decisionTitle}</h3>
+                <h3 id={`approval-title-${approval.id}`}>{approval.decisionTitle}</h3>
                 <p>{approval.proposal}</p>
                 {approval.reason && <blockquote>{approval.reason}</blockquote>}
-                <form
-                  action={`/api/approvals/${approval.id}`}
-                  method="post"
-                  className={styles.approvalForm}
-                >
-                  <input type="hidden" name="csrfToken" value={csrfToken} />
-                  <input
-                    type="hidden"
-                    name="project"
-                    value={project?.projectKey ?? selectedProject}
+                {approval.review && project?.id && project.projectKey === selectedProject ? (
+                  <ApprovalForm
+                    key={approval.review.operationId}
+                    csrfToken={csrfToken}
+                    project={project.projectKey}
+                    expectedProjectId={project.id}
+                    expectedTitleHash={approval.review.expectedTitleHash}
+                    taskId={approval.id}
+                    expectedVersion={approval.version}
+                    operationId={approval.review.operationId}
+                    binding={approval.review.binding}
+                    decisionTitle={approval.decisionTitle}
                   />
-                  <label>
-                    Optional owner note
-                    <input
-                      name="note"
-                      maxLength={500}
-                      placeholder="Reason, adjustment, or audit note"
-                    />
-                  </label>
-                  <div>
-                    <button
-                      className={styles.rejectButton}
-                      type="submit"
-                      name="action"
-                      value="reject"
-                    >
-                      Reject
-                    </button>
-                    <button
-                      className={styles.approveButton}
-                      type="submit"
-                      name="action"
-                      value="approve"
-                    >
-                      Approve decision
-                    </button>
-                  </div>
-                </form>
+                ) : (
+                  <p role="alert">Review unavailable. Refresh the workspace to verify this proposal’s version.</p>
+                )}
               </article>
             ))}
           </div>

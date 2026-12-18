@@ -184,6 +184,23 @@ export const ownerSessionCookie = {
   },
 };
 
+// Consistency proof for one server-rendered decision form. Owner auth and CSRF still apply.
+export async function ownerDecisionBinding(input: {
+  coreBaseURL: string; coreCredential: string; project: string; expectedProjectId: string;
+  taskId: string; expectedVersion: number; operationId: string; expectedTitleHash: string;
+}): Promise<string> {
+  const token = await currentSessionToken();
+  if (!token) throw new Error("Owner session required.");
+  return sign(JSON.stringify([
+    "bob-owner-decision-review-v1", token, input.coreBaseURL, input.coreCredential,
+    input.project, input.expectedProjectId, input.taskId, input.expectedVersion, input.operationId, input.expectedTitleHash,
+  ]));
+}
+
+export function decisionBindingMatches(candidate: string, expected: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(candidate) && safeTextEqual(candidate, expected);
+}
+
 /** Owner-only review consistency proof; never an authorization credential. */
 export async function signOwnerCheckpointReview(input: { payload: string; coreBaseURL: string; coreCredential: string }): Promise<string> {
   if (!(await hasOwnerSession())) throw new Error("Owner session required.");

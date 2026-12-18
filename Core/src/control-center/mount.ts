@@ -27,6 +27,7 @@ type WorkbenchProjectRow = Pick<ProjectRow, "id" | "project_key" | "name" | "rep
 
 type ApprovalRow = {
   id: string;
+  version: number;
   title: string;
   description: string | null;
   status: string;
@@ -56,6 +57,7 @@ type SafeInterfaceCredential = {
 
 type PendingApproval = {
   id: string;
+  version: number;
   title: string;
   decisionTitle: string;
   proposal: string;
@@ -71,9 +73,6 @@ type PendingApproval = {
 
 const PROJECT_KEY = /^[a-z0-9][a-z0-9_-]{0,99}$/;
 const CREDENTIAL_ID = /^[a-z0-9][a-z0-9_-]{0,99}$/;
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
 function toISOString(value: string | Date): string {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
@@ -149,6 +148,7 @@ function pendingApproval(row: ApprovalRow): PendingApproval | null {
 
   return {
     id: row.id,
+    version: row.version,
     title: row.title,
     decisionTitle,
     proposal,
@@ -369,7 +369,7 @@ export function mountBobControlCenter(
       }
 
       const approvalRows = (await sql`
-        SELECT id::text, title, description, status, priority, source, metadata, created_at, updated_at
+        SELECT id::text, version, title, description, status, priority, source, metadata, created_at, updated_at
         FROM public.bob_tasks
         WHERE owner_id = ${config.ownerId}
           AND project_id = ${selected.id}::uuid
@@ -392,11 +392,15 @@ export function mountBobControlCenter(
       const owner = !interfaceId || (context.req.header(BOB_INTERFACE_SURFACE_HEADER) === "web" &&
         !context.req.header(BOB_INTERFACE_PROJECT_HEADER) &&
         interfaceScopes(context.req.header(BOB_INTERFACE_SCOPES_HEADER)).has("control-center:owner"));
+      // Preserve the directory contract for ordinary admin reads. Only
+      // the same Web reviewer accepted by /review needs the project ID.
+      const reviewer = owner && interfaceId &&
+        interfaceScopes(context.req.header(BOB_INTERFACE_SCOPES_HEADER)).has("decision:review");
       const oauthConnections = await readProjectConnections(sql, config.ownerId, selected.id, owner);
       return context.json({
         oauthConnections,
         projects: projects.map(safeProject),
-        selectedProject: safeProject(selected),
+        selectedProject: reviewer ? { ...safeProject(selected), id: selected.id } : safeProject(selected),
         interfaces: safeInterfaceCredentials(selected.metadata),
         legacyCredentialCount: legacyCredentialCount(selected.metadata),
         approvals: approvalRows.flatMap((row) => {
@@ -420,295 +424,6 @@ export function mountBobControlCenter(
         503,
         "control_center_unavailable",
         "Bob Core could not assemble Control Center administration data.",
-      );
-    }
-  });
-
-  app.post("/v1/control-center/approvals/:taskId", async (context) => {
-    if (!authorized(context, "decision:review")) {
-      return errorResponse(
-        context,
-        403,
-        "decision_review_scope_forbidden",
-        "This credential cannot resolve decision proposals.",
-      );
-    }
-    if (!sql) {
-      return errorResponse(
-        context,
-        503,
-        "control_center_not_configured",
-        "Bob Control Center administration is not configured.",
-      );
-    }
-
-    const taskId = context.req.param("taskId");
-    if (!UUID.test(taskId)) {
-      return errorResponse(
-        context,
-        400,
-        "invalid_task_id",
-        "The approval task identifier is invalid.",
-      );
-    }
-
-    const body = await requestBody(context);
-    const action = body ? stringValue(body, "action") : null;
-    const note = body ? stringValue(body, "note") : null;
-    const projectKey = boundProject(
-      context,
-      body ? stringValue(body, "project") ?? undefined : undefined,
-    );
-    if (
-      !body ||
-      (action !== "approve" && action !== "reject") ||
-      !projectKey
-    ) {
-      return errorResponse(
-        context,
-        400,
-        "invalid_approval_request",
-        "A valid project and approval action are required.",
-      );
-    }
-    if (note && note.length > 500) {
-      return errorResponse(
-        context,
-        400,
-        "approval_note_too_long",
-        "The approval note must be 500 characters or fewer.",
-      );
-    }
-
-    const interfaceId =
-      context.req.header(BOB_INTERFACE_ID_HEADER)?.trim() || "primary";
-    const resolution = action === "approve" ? "approved" : "rejected";
-    const eventType =
-      action === "approve" ? "decision.approved" : "decision.rejected";
-    const eventId = crypto.randomUUID();
-    const decisionId = crypto.randomUUID();
-
-    try {
-      const projects = (await sql`
-        SELECT id, project_key, name, description, repository, status, metadata, updated_at
-        FROM public.bob_projects
-        WHERE owner_id = ${config.ownerId}
-          AND lower(project_key) = lower(${projectKey})
-          AND deleted_at IS NULL
-        LIMIT 1
-      `) as ProjectRow[];
-      const project = projects[0];
-      if (!project) {
-        return errorResponse(
-          context,
-          404,
-          "control_center_project_not_found",
-          "That project is not registered in Bob Core.",
-        );
-      }
-
-      if (action === "approve") {
-        const rows = (await sql`
-          WITH target AS (
-            SELECT
-              t.id,
-              t.title,
-              t.metadata,
-              t.metadata ->> 'decisionTitle' AS decision_title,
-              t.metadata ->> 'proposal' AS proposal,
-              NULLIF(t.metadata ->> 'reason', '') AS reason
-            FROM public.bob_tasks t
-            WHERE t.owner_id = ${config.ownerId}
-              AND t.project_id = ${project.id}::uuid
-              AND t.id = ${taskId}::uuid
-              AND t.metadata ->> 'kind' = 'decision_review'
-              AND t.status IN ('open', 'in_progress', 'blocked')
-            LIMIT 1
-          ),
-          existing_decision AS (
-            SELECT d.id
-            FROM public.bob_decisions d, target
-            WHERE d.owner_id = ${config.ownerId}
-              AND d.project_id = ${project.id}::uuid
-              AND lower(d.title) = lower(target.decision_title)
-              AND d.status = 'active'
-            LIMIT 1
-          ),
-          created_decision AS (
-            INSERT INTO public.bob_decisions (
-              id, owner_id, project_id, title, decision, reason, status, source, metadata
-            )
-            SELECT
-              ${decisionId}::uuid,
-              ${config.ownerId},
-              ${project.id}::uuid,
-              target.decision_title,
-              target.proposal,
-              target.reason,
-              'active',
-              'control-center',
-              jsonb_build_object(
-                'reviewTaskId', target.id::text,
-                'approvedByInterface', ${interfaceId},
-                'approvedAt', now(),
-                'note', ${note}::text
-              )
-            FROM target
-            WHERE target.decision_title IS NOT NULL
-              AND target.proposal IS NOT NULL
-              AND NOT EXISTS (SELECT 1 FROM existing_decision)
-            RETURNING id
-          ),
-          decision_result AS (
-            SELECT id FROM existing_decision
-            UNION ALL
-            SELECT id FROM created_decision
-            LIMIT 1
-          ),
-          updated_task AS (
-            UPDATE public.bob_tasks t
-            SET
-              status = 'done',
-              completed_at = now(),
-              updated_at = now(),
-              metadata = t.metadata || jsonb_build_object(
-                'resolution', ${resolution},
-                'resolvedAt', now(),
-                'resolvedByInterface', ${interfaceId},
-                'resolutionNote', ${note}::text,
-                'decisionId', (SELECT id::text FROM decision_result LIMIT 1)
-              )
-            FROM target
-            WHERE t.id = target.id
-            RETURNING t.id, t.title, t.metadata
-          ),
-          created_event AS (
-            INSERT INTO public.bob_events (
-              id, owner_id, project_id, event_type, summary, source, details
-            )
-            SELECT
-              ${eventId}::uuid,
-              ${config.ownerId},
-              ${project.id}::uuid,
-              ${eventType},
-              'Decision approved in Bob Control Center: ' || COALESCE(target.decision_title, target.title),
-              'web',
-              jsonb_build_object(
-                'reviewTaskId', target.id::text,
-                'decisionTitle', target.decision_title,
-                'resolvedByInterface', ${interfaceId}
-              )
-            FROM target, updated_task
-            RETURNING id
-          )
-          SELECT
-            updated_task.id::text AS task_id,
-            target.decision_title,
-            (SELECT id::text FROM decision_result LIMIT 1) AS decision_id
-          FROM updated_task, target
-        `) as Array<{
-          task_id: string;
-          decision_title: string;
-          decision_id: string | null;
-        }>;
-
-        const result = rows[0];
-        if (!result) {
-          return errorResponse(
-            context,
-            409,
-            "approval_already_resolved",
-            "That decision proposal is no longer pending review.",
-          );
-        }
-
-        return context.json({
-          resolution: "approved",
-          taskId: result.task_id,
-          decisionTitle: result.decision_title,
-          decisionId: result.decision_id,
-          requestId: context.get("requestId"),
-        });
-      }
-
-      const rows = (await sql`
-        WITH target AS (
-          SELECT
-            t.id,
-            t.title,
-            t.metadata,
-            t.metadata ->> 'decisionTitle' AS decision_title
-          FROM public.bob_tasks t
-          WHERE t.owner_id = ${config.ownerId}
-            AND t.project_id = ${project.id}::uuid
-            AND t.id = ${taskId}::uuid
-            AND t.metadata ->> 'kind' = 'decision_review'
-            AND t.status IN ('open', 'in_progress', 'blocked')
-          LIMIT 1
-        ),
-        updated_task AS (
-          UPDATE public.bob_tasks t
-          SET
-            status = 'done',
-            completed_at = now(),
-            updated_at = now(),
-            metadata = t.metadata || jsonb_build_object(
-              'resolution', ${resolution},
-              'resolvedAt', now(),
-              'resolvedByInterface', ${interfaceId},
-              'resolutionNote', ${note}::text
-            )
-          FROM target
-          WHERE t.id = target.id
-          RETURNING t.id, t.title
-        ),
-        created_event AS (
-          INSERT INTO public.bob_events (
-            id, owner_id, project_id, event_type, summary, source, details
-          )
-          SELECT
-            ${eventId}::uuid,
-            ${config.ownerId},
-            ${project.id}::uuid,
-            ${eventType},
-            'Decision rejected in Bob Control Center: ' || COALESCE(target.decision_title, target.title),
-            'web',
-            jsonb_build_object(
-              'reviewTaskId', target.id::text,
-              'decisionTitle', target.decision_title,
-              'resolvedByInterface', ${interfaceId}
-            )
-          FROM target, updated_task
-          RETURNING id
-        )
-        SELECT
-          updated_task.id::text AS task_id,
-          target.decision_title
-        FROM updated_task, target
-      `) as Array<{ task_id: string; decision_title: string }>;
-
-      const result = rows[0];
-      if (!result) {
-        return errorResponse(
-          context,
-          409,
-          "approval_already_resolved",
-          "That decision proposal is no longer pending review.",
-        );
-      }
-
-      return context.json({
-        resolution: "rejected",
-        taskId: result.task_id,
-        decisionTitle: result.decision_title,
-        requestId: context.get("requestId"),
-      });
-    } catch {
-      return errorResponse(
-        context,
-        503,
-        "decision_review_unavailable",
-        "Bob Core could not resolve that decision proposal.",
       );
     }
   });

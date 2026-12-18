@@ -112,7 +112,7 @@ export function DashboardWorkspace({data,selectedProject,csrfToken,params={},not
           <section className="error-banner" role="alert">
             <span aria-hidden="true">!</span>
             <div>
-              <strong>The owner action could not be completed.</strong>
+              <strong>Review the result of this action.</strong>
               <p>{actionError}</p>
             </div>
           </section>

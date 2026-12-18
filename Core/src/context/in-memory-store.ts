@@ -1,3 +1,5 @@
+import type { ContextFocusInput, FocusRows } from "./focus.js";
+import { titleKey } from "./title.js";
 import type {
   ActivityItem,
   CreateProjectInput,
@@ -142,6 +144,31 @@ export class InMemorySharedContextStore implements SharedContextStore {
     );
   }
 
+  async readFocus(ownerId: string, projectKey: string, input: ContextFocusInput): Promise<FocusRows | null> {
+    const projectId = input.expectedProjectId;
+    if (projectKey === "personal" || !this.projects.some(p =>
+      p.id === projectId && p.ownerId === ownerId && p.projectKey === projectKey && p.status === "active",
+    )) return null;
+
+    const inScope = (row: TaskItem | DecisionItem) =>
+      row.ownerId === ownerId && row.projectId === projectId;
+    const title = input.decisionTitle && titleKey(input.decisionTitle);
+    const taskTitle = "taskTitle" in input ? titleKey(input.taskTitle) : null;
+    const newest = <T extends TaskItem | DecisionItem>(rows: T[]) => rows
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)).slice(0, 2);
+    return structuredClone({
+      tasks: newest(this.tasks.filter(t => inScope(t) && ("taskId" in input
+        ? t.id === input.taskId
+        : t.status !== "cancelled" && titleKey(t.title) === taskTitle))),
+      decisions: title ? newest(this.decisions.filter(d => inScope(d) &&
+        d.status === "active" && titleKey(d.title) === title)) : [],
+      reviews: title ? newest(this.tasks.filter(r => inScope(r) &&
+        ["open", "in_progress", "blocked"].includes(r.status) && r.metadata.kind === "decision_review" &&
+        typeof r.metadata.decisionTitle === "string" &&
+        titleKey(r.metadata.decisionTitle) === title)) : [],
+    });
+  }
+
   async readTaskById(ownerId: string, projectId: string, taskId: string) {
     const task = await this.findTaskById(ownerId, projectId, taskId);
     return task ? structuredClone(task) : null;
@@ -266,19 +293,32 @@ export class InMemorySharedContextStore implements SharedContextStore {
       });
   }
 
+  async findPendingReviewByTitle(ownerId: string, projectId: string, decisionTitle: string) {
+    const normalizedTitle = titleKey(decisionTitle);
+    const matches = this.tasks.filter(task =>
+      task.ownerId === ownerId && task.projectId === projectId &&
+      ["open", "blocked", "in_progress"].includes(task.status) &&
+      task.metadata.kind === "decision_review" &&
+      typeof task.metadata.decisionTitle === "string" &&
+      titleKey(task.metadata.decisionTitle) === normalizedTitle,
+    );
+    if (matches.length > 1) throw new SharedContextTaskAmbiguousError(decisionTitle);
+    return matches[0] ?? null;
+  }
+
   async findTaskByTitle(
     ownerId: string,
     projectId: string,
     title: string,
   ): Promise<TaskItem | null> {
-    const normalizedTitle = title.trim().toLowerCase();
+    const normalizedTitle = titleKey(title);
 
     const matches = this.tasks.filter(
       (task) =>
         task.ownerId === ownerId &&
         task.projectId === projectId &&
         task.status !== "cancelled" &&
-        task.title.trim().toLowerCase() === normalizedTitle,
+        titleKey(task.title) === normalizedTitle,
     );
     if (matches.length > 1) throw new SharedContextTaskAmbiguousError(title);
 
