@@ -9,7 +9,9 @@ type Props = {
   csrfToken: string;
   project: string;
   expectedProjectId: string;
-  expectedTitleHash: string;
+  expectedDecisionTitleHash: string;
+  expectedProposalDigest: string;
+  expectedRepositoryHash: string;
   expectedVersion: number;
   operationId: string;
   binding: string;
@@ -103,7 +105,9 @@ export function ApprovalForm(props: Props) {
       <input type="hidden" name="csrfToken" value={props.csrfToken} />
       <input type="hidden" name="project" value={props.project} />
       <input type="hidden" name="expectedProjectId" value={props.expectedProjectId} />
-      <input type="hidden" name="expectedTitleHash" value={props.expectedTitleHash} />
+      <input type="hidden" name="expectedDecisionTitleHash" value={props.expectedDecisionTitleHash} />
+      <input type="hidden" name="expectedProposalDigest" value={props.expectedProposalDigest} />
+      <input type="hidden" name="expectedRepositoryHash" value={props.expectedRepositoryHash} />
       <input type="hidden" name="expectedVersion" value={props.expectedVersion} />
       <input type="hidden" name="operationId" value={props.operationId} />
       <input type="hidden" name="binding" value={props.binding} />

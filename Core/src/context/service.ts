@@ -10,6 +10,7 @@ export {
   SharedContextTaskAmbiguousError,
 } from "./operations.js";
 import { readContextFocus, type ContextFocusInput } from "./focus.js";
+import { PROPOSAL_SUMMARY, sharedEvent } from "./shared-event.js";
 import type { OwnerWorkbenchProject } from "../config.js";
 import type { MemoryService } from "../memory/service.js";
 import type { MemoryItem } from "../memory/types.js";
@@ -323,7 +324,7 @@ export class SharedContextService {
     const tasks = section("tasks", results[1], 20)
       .map(task => task.metadata.kind === "decision_review"
         ? { ...task, metadata: { kind: "decision_review" } } : task);
-    const recentEvents = section("events", results[2], 12);
+    const recentEvents = section("events", results[2], 12).map(sharedEvent);
     const memories = section("memories", results[3], this.memoryLimit);
     if (!this.memoryService) sources.memories.status = "unavailable";
     const handoffs = section("handoffs", results[4], 4);
@@ -395,12 +396,9 @@ export class SharedContextService {
   async listActivity(input: ListActivityInput = {}): Promise<ActivityItem[]> {
     const limit = Math.max(1, Math.min(input.limit ?? 50, 100));
 
-    if (!input.projectKey) {
-      return this.store.listRecentActivity(this.ownerId, limit);
-    }
-
-    const project = await this.requireProject(input.projectKey);
-    return this.store.listRecentActivity(this.ownerId, limit, project.id);
+    const project = input.projectKey ? await this.requireProject(input.projectKey) : undefined;
+    const events = await this.store.listRecentActivity(this.ownerId, limit, project?.id);
+    return events.map(sharedEvent);
   }
 
   async recordActivity(input: RecordActivityInput): Promise<void> {
@@ -772,18 +770,15 @@ export class SharedContextService {
           ownerId: this.ownerId,
           projectId: project.id,
           eventType: "decision.proposed",
-          summary: `Decision proposed by ${input.actor.surface}: ${title}`,
+          summary: PROPOSAL_SUMMARY,
           source: input.actor.surface,
           details: {
             operationId: input.operationId,
             interfaceId: input.actor.interfaceId,
             surface: input.actor.surface,
             decisionTitle: title,
-            proposal,
-            reason,
             reviewTaskId: reviewTask.id,
             reviewVersion: reviewTask.version,
-            reviewTaskTitle: reviewTask.title,
             approvalRequired: true,
           },
         });

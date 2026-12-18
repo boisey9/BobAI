@@ -16,6 +16,8 @@ type ControlCenterV2Props = {
   activityUnavailable: boolean;
   selectedProject: string;
   csrfToken: string;
+  reviewFeedback?: React.ReactNode;
+  credentialHint?: "check" | "unconfirmed";
 };
 
 const SURFACES = [
@@ -70,6 +72,8 @@ export function ControlCenterV2({
   activityUnavailable,
   selectedProject,
   csrfToken,
+  reviewFeedback,
+  credentialHint,
 }: ControlCenterV2Props) {
   const project = data?.selectedProject;
   const enabledCredentials =
@@ -200,6 +204,7 @@ export function ControlCenterV2({
           </div>
           <span className="count-badge">{data ? `${data.approvals.length} returned` : "Unavailable"}</span>
         </div>
+        {reviewFeedback}
 
         {!data ? (
           <div className={styles.unavailable}>
@@ -218,25 +223,33 @@ export function ControlCenterV2({
           </div>
         ) : (
           <div className={styles.approvalList}>
-            {data.approvals.map((approval) => (
-              <article className={styles.approvalCard} key={approval.id}>
+            {data.approvals.map((approval, index) => (
+              <article className={styles.approvalCard} key={approval.review?.operationId ?? index}>
                 <div className={styles.approvalTopline}>
-                  <span>{approval.surface ?? approval.source}</span>
+                  <span>{typeof approval.source === "string" && approval.source.trim() ? approval.source : "Source unavailable"}
+                    {typeof approval.surface === "string" && approval.surface !== approval.source && ` · Revised by ${approval.surface}`}
+                  </span>
                   {approval.review && <span>Version {approval.version}</span>}
-                  <time dateTime={approval.updatedAt}>
+                  {typeof approval.updatedAt === "string" ? <time dateTime={approval.updatedAt}>
                     {relativeTime(approval.updatedAt)}
-                  </time>
+                  </time> : <span>Update time unavailable</span>}
                 </div>
-                <h3 id={`approval-title-${approval.id}`}>{approval.decisionTitle}</h3>
-                <p>{approval.proposal}</p>
-                {approval.reason && <blockquote>{approval.reason}</blockquote>}
-                {approval.review && project?.id && project.projectKey === selectedProject ? (
+                <h3 id={approval.review ? `approval-title-${approval.id}` : undefined}>
+                  {typeof approval.decisionTitle === "string" ? approval.decisionTitle : "Title unavailable"}
+                </h3>
+                <p>{typeof approval.proposal === "string" ? approval.proposal : "Proposal unavailable"}</p>
+                {typeof approval.reason === "string" && approval.reason.trim()
+                  ? <blockquote>{approval.reason}</blockquote>
+                  : <p>{approval.reason === null ? "No reason provided." : "Reason unavailable."}</p>}
+                {approval.review && project?.id && project.projectKey === selectedProject && project.status === "active" ? (
                   <ApprovalForm
                     key={approval.review.operationId}
                     csrfToken={csrfToken}
                     project={project.projectKey}
                     expectedProjectId={project.id}
-                    expectedTitleHash={approval.review.expectedTitleHash}
+                    expectedDecisionTitleHash={approval.review.expectedDecisionTitleHash}
+                    expectedProposalDigest={approval.review.expectedProposalDigest}
+                    expectedRepositoryHash={approval.review.expectedRepositoryHash}
                     taskId={approval.id}
                     expectedVersion={approval.version}
                     operationId={approval.review.operationId}
@@ -244,7 +257,7 @@ export function ControlCenterV2({
                     decisionTitle={approval.decisionTitle}
                   />
                 ) : (
-                  <p role="alert">Review unavailable. Refresh the workspace to verify this proposal’s version.</p>
+                  <p role="alert">Review unavailable. Refresh the workspace to verify the project and proposal details.</p>
                 )}
               </article>
             ))}
@@ -281,6 +294,13 @@ export function ControlCenterV2({
           <span className="count-badge">{data ? `${data.interfaces.length} static records · OAuth ${data.oauthConnections?.status === "available" ? data.oauthConnections.grants.length + " returned" : "unverified"}` : "Unavailable"}</span>
         </div>
 
+        {credentialHint && (
+          <p role={credentialHint === "unconfirmed" ? "alert" : "status"}>
+            {credentialHint === "unconfirmed"
+              ? "Treat the credential change as unconfirmed. Refresh the workspace and verify access before trying again."
+              : "Check the current credential status for the selected project before continuing."}
+          </p>
+        )}
         <ConnectionsView data={data} activity={activity} project={selectedProject} activityUnavailable={activityUnavailable}/>
         <details className="advanced-controls"><summary>Advanced static credential controls</summary>
         <div className={styles.interfaceGrid}>

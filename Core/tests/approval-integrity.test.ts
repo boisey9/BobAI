@@ -67,6 +67,8 @@ describe("versioned review boundary", () => {
       { project: "" }, { expectedProjectId: undefined }, { expectedProjectId: "demo" },
       { expectedVersion: undefined }, { expectedVersion: 0 }, { expectedVersion: 1.5 },
       { expectedVersion: "1" }, { expectedVersion: 2 ** 31 }, { operationId: undefined },
+      { expectedProposalDigest: "x".repeat(43) }, { expectedRepositoryHash: "x".repeat(43) },
+      { expectedProposalDigest: "x".repeat(43), expectedRepositoryHash: "invalid" },
       { operationId: "old" }, { action: "done" }, { note: "a".repeat(501) }, { supersede: true },
     ]) expect((await gateway(request(path, { ...body, ...patch }))).status).toBe(400);
     expect((await gateway(request(path.replace(/approvals\/[^/]+/, "approvals/bad-id")))).status).toBe(400);

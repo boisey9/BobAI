@@ -85,6 +85,47 @@ describe("Web routes through real Core services with in-memory state", () => {
     expect(f.calls.every(call => call.headers.get("authorization") === "Bearer synthetic-owner-credential")).toBe(true);
     expect(f.generate).not.toHaveBeenCalled();
   });
+  it("reads a long review without blocking unrelated task creation and edits", async () => {
+    const { reviewTask } = await f.service.proposeDecision({
+      projectKey: "bobai", operationId: "synthetic-long-proposal", title: "Proposed only",
+      proposal: "p".repeat(4_000), reason: "r".repeat(2_000),
+      actor: { interfaceId: "synthetic", surface: "codex" },
+    });
+    expect(reviewTask.description.length).toBeGreaterThan(2_000);
+    const response = await tasksRoute.GET(request("/api/tasks?project=bobai"));
+    expect(response.status).toBe(200);
+    const page = await response.json();
+    expect(page.tasks).toMatchObject([{ id: reviewTask.id, description: reviewTask.description,
+      requiresApproval: true, editable: false }]);
+    expect(page.tasks[0]).not.toHaveProperty("metadata");
+    expect((await core.getTask("bobai", reviewTask.id)).task).toEqual(page.tasks[0]);
+    const saved = await core.saveTask("bobai", mutation, page.taskBinding);
+    const updated = await core.saveTask("bobai", { operationId: "synthetic-unrelated-save",
+      expectedVersion: 1, status: "done" }, page.taskBinding, saved.task.id);
+    expect(updated.task).toMatchObject({ id: saved.task.id, status: "done", version: 2 });
+    expect((await core.getTasks("bobai")).tasks).toContainEqual(page.tasks[0]);
+    expect(writes()).toHaveLength(2);
+  });
+  it("limits review reads to the database character cap and ordinary descriptions to 2,000", async () => {
+    const page = await core.getTasks("bobai");
+    const { task } = await core.saveTask("bobai", mutation, page.taskBinding);
+    const description = "🌲".repeat(6_000);
+    for (const marker of [{ requiresApproval: true }, { metadata: { kind: "decision_review" } }]) {
+      const review = { ...task, ...marker, description };
+      expect(core.publicTask(review)).toMatchObject({ description, requiresApproval: true, editable: false });
+      expect(core.publicTask(review)).not.toHaveProperty("metadata");
+      for (const invalid of ["x".repeat(6_001), description + "x", 42]) {
+        expect(() => core.publicTask({ ...review, description: invalid })).toThrow("invalid task details");
+      }
+    }
+    expect(core.publicTask({ ...task, description: "x".repeat(2_000) }).editable).toBe(true);
+    const over = "x".repeat(2_001);
+    expect(() => core.publicTask({ ...task, description: over })).toThrow("invalid task details");
+    const posted = await tasksRoute.POST(request("/api/tasks?project=bobai",
+      { ...mutation, description: over }, { "x-bob-task-binding": page.taskBinding }));
+    expect(posted.status).toBe(400);
+    expect(writes()).toHaveLength(1);
+  });
   it("replays the original task receipt after later edits, with no duplicate task/event", async () => {
     const page = await core.getTasks("bobai");
     const first = await core.saveTask("bobai", mutation, page.taskBinding);

@@ -3,6 +3,7 @@ import { neon } from "@neondatabase/serverless";
 
 import type { createApp } from "../app.js";
 import type { BobCoreConfig } from "../config.js";
+import { sharedEvent } from "../context/shared-event.js";
 import {
   BOB_INTERFACE_ID_HEADER,
   BOB_INTERFACE_SURFACE_HEADER,
@@ -407,7 +408,7 @@ export function mountBobControlCenter(
           const approval = pendingApproval(row);
           return approval ? [approval] : [];
         }),
-        releaseEvents: eventRows.map((event) => ({
+        releaseEvents: eventRows.map((event) => sharedEvent({
           id: event.id,
           eventType: event.event_type,
           summary: event.summary,

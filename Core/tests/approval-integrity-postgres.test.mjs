@@ -16,7 +16,7 @@ vi.mock("../../Web/lib/owner-auth", () => ({
     ({ user: { email: "owner@example.test" }, session: { token: "local-fixture" } }) } }),
 }));
 vi.mock("../../Web/node_modules/next/headers.js", () => ({ headers: async () => new Headers() }));
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { localQuery, localConnection } from "./local-pg-fixture.mjs";
 import { createApp } from "../src/app.ts";
@@ -57,12 +57,13 @@ async function fixture() {
   const config = createTestConfig({ ownerId, databaseURL: "postgresql://fixture.invalid/unused" });
   const store = new NeonSharedContextStore(config.databaseURL);
   const service = new SharedContextService(store, ownerId);
-  const app = createApp({ config, aiProvider: { generate: async () => { throw Error("No inference"); } } });
+  const app = createApp({ config, sharedContextService: service,
+    aiProvider: { generate: async () => { throw Error("No inference"); } } });
   mountBobControlCenterApprovalTransaction(app, config);
   mountBobControlCenter(app, config);
   const asReviewer = credential => createInterfaceCredentialGateway(app.fetch.bind(app), config, async () => ({
     id: "fixture-owner", surface: "web", projectKey: null,
-    scopes: ["decision:review", "control-center:owner", "control-center:read"], ...credential,
+    scopes: ["decision:review", "control-center:owner", "control-center:read", "context:read"], ...credential,
   }));
   const gateway = asReviewer({});
   const headers = { authorization: "Bearer fixture-owner", "content-type": "application/json" };
@@ -78,8 +79,14 @@ async function fixture() {
       proposal, reason, actor: { surface: "codex", interfaceId: "fixture-codex" } });
     return res.reviewTask;
   };
-  const command = (task, action = "approve") => ({ project: "sample", operationId: randomUUID(),
-    expectedProjectId: projectId, expectedVersion: task.version, action, note: "Owner-only note." });
+  const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("base64url");
+  const command = (task, action = "approve", repository = null) => {
+    const fields = task.metadata ?? task;
+    return { project: "sample", operationId: randomUUID(), expectedRepositoryHash: hash(repository),
+      expectedProposalDigest: hash({ decisionTitle: fields.decisionTitle, kind: "decision_review",
+        proposal: fields.proposal, reason: fields.reason ?? null }),
+      expectedProjectId: projectId, expectedVersion: task.version, action, note: "Owner-only note." };
+  };
   const send = async (task, body) => {
     const response = await gateway(new Request(
       "https://fixture.invalid/v1/control-center/approvals/" + task.id + "/review",
@@ -144,6 +151,12 @@ describe.skipIf(!process.env.BOB_LOCAL_PG_FIXTURE)("owner review on isolated Pos
         method: "POST", headers: { accept: "application/json" }, body: fields,
       }), { params: Promise.resolve({ taskId: first.id }) });
       const old = await tab("What the first tab showed.");
+      expect(old.get("expectedProposalDigest")).toBe(f.command(first).expectedProposalDigest);
+      expect(old.get("expectedRepositoryHash")).toBe(f.command(first).expectedRepositoryHash);
+      await localQuery("UPDATE public.bob_projects SET repository='example/changed' WHERE id=$1", [f.projectId]);
+      expect((await submit(old)).status).toBe(409);
+      expect(await f.outcomes()).toEqual(none);
+      await localQuery("UPDATE public.bob_projects SET repository=NULL WHERE id=$1", [f.projectId]);
       await f.propose("The updated proposal.");
       const current = await tab("The updated proposal.");
       expect(old.get("expectedVersion")).toBe("1");
@@ -164,6 +177,31 @@ describe.skipIf(!process.env.BOB_LOCAL_PG_FIXTURE)("owner review on isolated Pos
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
     }
+  });
+
+  it.each(["approve", "reject"])("requires the exact repository and wording for new %s actions", async action => {
+    const f = await fixture();
+    const task = await f.propose("Current wording.");
+    const repository = "example/current";
+    await localQuery("UPDATE public.bob_projects SET repository=$1 WHERE id=$2", [repository, f.projectId]);
+    const cmd = f.command(task, action, repository);
+    const unbound = { ...cmd, expectedProposalDigest: undefined, expectedRepositoryHash: undefined };
+    expect((await f.send(task, unbound)).status).toBe(409);
+    for (const key of ["expectedProposalDigest", "expectedRepositoryHash"]) {
+      expect((await f.send(task, { ...cmd, [key]: undefined })).status).toBe(400);
+      expect((await f.send(task, { ...cmd, [key]: "x".repeat(43) })).status).toBe(409);
+    }
+    const changed = { ...task, metadata: { ...task.metadata, reason: "Different reason." } };
+    expect((await f.send(task, f.command(changed, action, repository))).status).toBe(409);
+    expect(await f.outcomes()).toEqual(none);
+    const result = await f.send(task, cmd);
+    expect(result).toMatchObject({ status: 200, body: {
+      proposalDigest: cmd.expectedProposalDigest, repositoryHash: cmd.expectedRepositoryHash,
+    } });
+    expect(await f.send(task, { ...cmd, expectedRepositoryHash: "x".repeat(43) })).toMatchObject({
+      status: 409, body: { error: { code: "operation_conflict" } },
+    });
+    expect(await f.outcomes()).toEqual({ decisions: action === "approve" ? 1 : 0, done: 1, events: 1, receipts: 1 });
   });
 
   it("offers a bound review only to an owner Web reviewer and keeps the directory unchanged", async () => {

@@ -12,12 +12,11 @@ const CREDENTIAL_ID = /^[a-z0-9][a-z0-9_-]{0,99}$/;
 function redirectToDashboard(
   request: NextRequest,
   project: string,
-  key: "notice" | "error",
-  message: string,
+  hint: "check" | "unconfirmed",
 ) {
   const url = new URL("/", request.url);
   url.searchParams.set("project", project);
-  url.searchParams.set(key, message.slice(0, 240));
+  url.searchParams.set("credential", hint);
   url.hash = "interfaces";
   return NextResponse.redirect(url, 303);
 }
@@ -52,19 +51,13 @@ export async function POST(
   const enabled = enabledValue === "true";
 
   try {
-    const result = await setInterfaceCredentialEnabled({
+    await setInterfaceCredentialEnabled({
       credentialId,
       project,
       enabled,
     });
-    return redirectToDashboard(
-      request,
-      project,
-      "notice",
-      `${result.credential.id} was ${result.credential.enabled ? "enabled" : "disabled"}.`,
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "The credential could not be updated.";
-    return redirectToDashboard(request, project, "error", message);
+    return redirectToDashboard(request, project, "check");
+  } catch {
+    return redirectToDashboard(request, project, "unconfirmed");
   }
 }

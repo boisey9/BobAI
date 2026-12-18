@@ -12,14 +12,17 @@ import {
   BOB_INTERFACE_SURFACE_HEADER,
 } from "../security/interface-credential.js";
 
+const reviewDigest = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const command = z.object({
   project: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,99}$/),
   expectedProjectId: z.guid().toLowerCase(),
   expectedVersion: z.number().int().positive().max(2_147_483_647),
   operationId: z.uuid().toLowerCase(),
+  expectedProposalDigest: reviewDigest.optional(),
+  expectedRepositoryHash: reviewDigest.optional(),
   action: z.enum(["approve", "reject"]),
   note: z.string().trim().max(500).optional().transform(value => value || null),
-}).strict();
+}).strict().refine(body => (body.expectedProposalDigest === undefined) === (body.expectedRepositoryHash === undefined));
 
 const proposal = z.object({
   kind: z.literal("decision_review"),
@@ -49,9 +52,22 @@ function resolveReview(store: NeonSharedContextStore, ownerId: string, input: Re
     const parsed = proposal.safeParse(task.metadata);
     if (!parsed.success) throw new ReviewChanged();
     const { decisionTitle, proposal: text, reason } = parsed.data;
+    // Pre-binding receipts may replay before the callback. Every new action
+    // must match both the displayed proposal and the locked project repository.
+    if (!input.expectedProposalDigest || !input.expectedRepositoryHash) throw new ReviewChanged();
+    const [row] = await sql`
+      SELECT repository FROM public.bob_projects WHERE owner_id = ${ownerId}
+        AND id = ${projectId}::uuid AND deleted_at IS NULL AND status = 'active'
+    ` as Array<{ repository: string | null }>;
+    if (!row || (row.repository !== null && typeof row.repository !== "string")) throw new ReviewChanged();
+    const digest = fingerprint(parsed.data);
+    const proposalDigest = Buffer.from(digest, "hex").toString("base64url");
+    const repositoryHash = Buffer.from(fingerprint(row.repository), "hex").toString("base64url");
+    if (input.expectedProposalDigest !== proposalDigest || input.expectedRepositoryHash !== repositoryHash)
+      throw new ReviewChanged();
     const resolution = action === "approve" ? "approved" : "rejected";
     const reviewed = { reviewTaskId: taskId, reviewedVersion: expectedVersion, operationId,
-      proposalDigest: fingerprint(parsed.data), resolvedByInterface: interfaceId };
+      proposalDigest: digest, resolvedByInterface: interfaceId };
     let decisionId: string | null = null;
     if (action === "approve") {
       // Exact existing content is safe to reference. A replacement requires a
@@ -97,7 +113,7 @@ function resolveReview(store: NeonSharedContextStore, ownerId: string, input: Re
       summary: "Decision " + resolution + " in Bob Control Center: " + decisionTitle,
       details: { ...reviewed, interfaceId, decisionId, decisionTitle, resolvedVersion: updated.version },
     });
-    return { resolution, operationId, taskId, projectId, reviewedVersion: expectedVersion,
+    return { proposalDigest, repositoryHash, resolution, operationId, taskId, projectId, reviewedVersion: expectedVersion,
       resolvedVersion: updated.version, decisionTitle, decisionId, eventId: event.id, idempotent: false };
   });
 }
