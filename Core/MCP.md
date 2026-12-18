@@ -106,6 +106,31 @@ The response also carries separate handoffs, a context revision, generation/chec
 
 Available on `/mcp/context`, `/mcp/sync` when the credential has `mcp:context:read`, and the primary `/mcp` endpoint.
 
+#### Focused verification in the local Phase 1.1 candidate
+
+First verify the authenticated environment, repository, project key, UUID and actual surface using the [client acceptance procedure](../docs/bobcore-client-acceptance.md). Confirm the discovered tool schema exposes `focus`. A server that omits the requested section has supplied no focused evidence.
+
+On a project-bound connection, pass the matching `projectKey` and `surface` explicitly. Add one optional `focus` object. An unbound credential, Personal workspace or incorrect binding cannot perform a focused lookup. The `task` string remains a memory relevance hint. A synthetic example follows.
+
+```json
+{
+  "projectKey": "fixture",
+  "surface": "codex",
+  "task": "Verify the label change",
+  "focus": {
+    "expectedProjectId": "11111111-1111-4111-8111-111111111111",
+    "taskId": "22222222-2222-4222-8222-222222222222",
+    "expectedVersion": 4,
+    "decisionTitle": "Label approval"
+  }
+}
+```
+
+- Use a stored task ID with an optional positive `expectedVersion`. To check for name reuse, replace both fields with `taskTitle`. The title check matches trimmed, case-insensitive noncancelled tasks including completed work. An ID can also identify a cancelled task. Completed and cancelled results omit the description. Titles use NFC normalization, trimming and Unicode lowercase. Internal spaces and accents remain significant. Duplicate normalized titles require an ID. Neither a matching title nor an absent title reserves a task.
+- `focus.selector` echoes the normalized input. `focus.task` and, when `decisionTitle` is supplied, `focus.decision` and `focus.review` return separate `status`, `checkedAt`, `latestChangeAt` and `record` fields. A decision is active. A review is pending. Both can exist for the same title. A review task can have a recorded resolution without a currently active decision.
+- `found` identifies one scoped record. `version_mismatch` includes the current task for reconciliation. `absent` means no match in that lookup. `ambiguous` means at least two matches. `unavailable` means the lookup failed. These last three have no selected record. Do not infer permission, an approval count, or availability to write from these statuses.
+- Compare the selector, actual binding, version, status, record timestamps and source limitations. The three targeted lookups share one database snapshot. The bounded context is assembled separately. Its `partial`, source limits and `revision` retain their original meaning. Keep any write hold on mismatched, partial, stale, contradictory or missing evidence. Normal context access can still produce the existing operational retrieval event.
+
 ### `bob_record_handoff`
 
 Save a concise checkpoint with outcome, unresolved issues, and next actions for the authenticated project. Requires both `mcp:sync` and `handoffs:write`; an OAuth request must also retain the scope in its currently valid project grant. Revocation is checked before receipt replay. No existing grant is expanded automatically.

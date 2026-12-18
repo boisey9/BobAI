@@ -38,9 +38,15 @@ export function OwnerLogin({
   }
   return (
     <div className="login-form">
+      <noscript>
+        <p role="status">{passwordEnabled
+          ? "Passkeys require JavaScript. You can use the setup or recovery password below."
+          : "Enable JavaScript to sign in with your passkey."}</p>
+        <style>{".login-form .passkey-button { display: none }"}</style>
+      </noscript>
       <button
         type="button"
-        className="primary-button"
+        className="primary-button passkey-button"
         disabled={busy}
         onClick={signIn}
       >

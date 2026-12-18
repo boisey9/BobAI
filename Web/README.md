@@ -65,6 +65,18 @@ After validating the signed owner session, the server derives a dedicated HMAC o
 
 The session cookie remains `HttpOnly`, `SameSite=Strict`, and `Secure` in production. The owner-action token is not a Bob Core credential, is not persisted in Neon, and grants no authority by itself without the matching owner session.
 
+## Owner decision reviews in the local Phase 1.1 candidate
+
+The server reads the selected project through `GET /v1/control-center`. Only the owner-wide Web reviewer with the read and decision-review permissions receives the selected project ID for review. Older responses or unavailable provenance leave the inbox readable with actions unavailable. A proposal card shows the updated time, submitted text and version. The list is bounded to 50 records.
+
+Web binds each form to the session, Core destination and credential, project key and UUID, task ID, version, decision title digest and new operation ID. The signature is a consistency check. Owner authentication and CSRF validation remain required. The Core credential stays on the server. Both native HTML and enhanced forms post to the existing Web route, which calls only `POST /v1/control-center/approvals/:taskId/review` on Core.
+
+- Read the current wording and reason. Enter in the note adds a line break. Select Approve or Reject to submit. A changed or resolved proposal requires refresh and a new review. An existing active decision with different wording or reason requires a separate replacement workflow.
+- The enhanced page keeps the original action and note in memory while awaiting confirmation. **Retry same action** resends that submission exactly. A refresh, a closed tab or a new sign-in loses that in-page retry. Inspect the current inbox and decision state before continuing. A rendered form can submit without React and redirects with a generic notice. The streaming page shell still requires JavaScript during initial load.
+- A validated Core receipt confirms the operation. **Refresh workspace** retrieves a new administration snapshot. Any claim of cross-client synchronization still needs a separate readback. Private owner notes remain in internal storage.
+
+For deployment ordering, compatibility limits and local evidence, see the [Phase 1.1 change record](../docs/changes/2026-12-17-bob-personal-phase-1-1.md).
+
 ## Owner-wide credential boundary
 
 Normal Bob interface credentials remain project-bound. Codex, GitHub Copilot, Microsoft Copilot, ChatGPT, BobAI, and future project clients cannot silently switch to another project.

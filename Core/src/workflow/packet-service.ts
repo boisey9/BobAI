@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { decisionSummary } from "../context/shared-event.js";
 import { z } from "zod";
 import { candidateDigest, candidateSchema, evaluateAcceptance, type CandidateBinding } from "./acceptance-contract.js";
 import { packetCommand, workflowPrincipal, workflowHash, workflowDigest, workflowId, WorkflowError,
@@ -88,7 +89,9 @@ export class GovernedPacketService {
         WHERE e.owner_id=$1 AND p.project_key=$2 AND p.deleted_at IS NULL ORDER BY e.created_at DESC,e.id LIMIT 101`,[p.ownerId,p.projectKey]);
       const workflowHistory=await s.query(`SELECT sequence::text,packet_id,action,state,version,created_at FROM bob_workflow.history h
         WHERE owner_id=$1 AND project_key=$2 ORDER BY h.sequence DESC LIMIT 101`,[p.ownerId,p.projectKey]);
-      return {recovery,project:project.rows[0],tasks:tasks.rows.slice(0,100),history:history.rows.slice(0,100),
+      return {recovery,project:project.rows[0],tasks:tasks.rows.slice(0,100),history:history.rows.slice(0,100).map(row => ({
+          ...row, summary: decisionSummary(row.event_type) ?? row.summary,
+        })),
         tasksTruncated:tasks.rows.length>100,historyTruncated:history.rows.length>100,
         workflowHistory:workflowHistory.rows.slice(0,100),workflowHistoryTruncated:workflowHistory.rows.length>100,
         packets:s.packets.map(packet=>projectPacket(s,packet)),packetEvidence:s.packets.map(packet=>({packetId:packet.id,candidateDigest:packet.candidateDigest,...projectEvidence(s,p,packet)})),records:s.records,paused:s.paused,policyConfigured:!!s.policy,releaseEnabled:false as const};

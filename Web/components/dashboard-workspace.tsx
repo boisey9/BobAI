@@ -18,9 +18,41 @@ import dailyStyles from "@/components/daily-workspace.module.css";
 
 import { getDashboardHealth } from "@/lib/dashboard-health";
 
-
+import type { ReviewFeedback } from "@/lib/approval-feedback";
 import type { DashboardData } from "@/lib/types";
-export function DashboardWorkspace({data,selectedProject,csrfToken,params={},notice=null,actionError=null,review=false,coreLocation="Not reported",buildId="Not reported",showWorkbenchPreview=false,showWorkbenchReads=false}:{coreLocation?:string;buildId?:string;data:DashboardData;selectedProject:string;csrfToken:string;params?:{taskView?:string;task?:string};notice?:string|null;actionError?:string|null;review?:boolean;showWorkbenchPreview?:boolean;showWorkbenchReads?:boolean}) {
+
+type DashboardProps = {
+  data: DashboardData;
+  selectedProject: string;
+  csrfToken: string;
+  params?: { taskView?: string; task?: string };
+  reviewFeedback?: ReviewFeedback | null;
+  credentialHint?: "check" | "unconfirmed";
+  coreLocation?: string;
+  buildId?: string;
+  review?: boolean;
+  showWorkbenchPreview?: boolean;
+  showWorkbenchReads?: boolean;
+};
+
+function ReviewStatus({ result }: { result: ReviewFeedback }) {
+  const confirmed = result.kind === "confirmed";
+  return (
+    <section className="error-banner" role={confirmed ? "status" : "alert"}>
+      <span aria-hidden="true">{confirmed ? "✓" : "!"}</span>
+      <div>
+        <strong>{confirmed ? "Bob Core receipt confirmed." : "Check the status of this owner action."}</strong>
+        <p>{result.message}</p>
+        {result.readback && <p>{result.readback}</p>}
+      </div>
+    </section>
+  );
+}
+
+export function DashboardWorkspace({
+  data, selectedProject, csrfToken, params = {}, reviewFeedback, credentialHint, review = false,
+  coreLocation = "Not reported", buildId = "Not reported", showWorkbenchPreview = false, showWorkbenchReads = false,
+}: DashboardProps) {
   const health = getDashboardHealth(data.status);
   const coreConnected = health.connectivity.state === "healthy";
   const contextReady =
@@ -82,6 +114,12 @@ export function DashboardWorkspace({data,selectedProject,csrfToken,params={},not
           </div>
         </header>
 
+        <noscript>
+          <p role="note">
+            JavaScript is off. You can <a href="#approvals">review proposals</a> and refresh the workspace.
+            Task editing needs JavaScript.
+          </p>
+        </noscript>
         <div className="workspace-toolbar">
           <form className={styles.projectPicker} method="get">
             <label htmlFor="project-picker">Active project</label>
@@ -97,26 +135,6 @@ export function DashboardWorkspace({data,selectedProject,csrfToken,params={},not
           </form>
           <DailyNavigation project={selectedProject} mobile />
         </div>
-
-        {notice && (
-          <section className="error-banner" role="status">
-            <span aria-hidden="true">✓</span>
-            <div>
-              <strong>Owner action completed.</strong>
-              <p>{notice}</p>
-            </div>
-          </section>
-        )}
-
-        {actionError && (
-          <section className="error-banner" role="alert">
-            <span aria-hidden="true">!</span>
-            <div>
-              <strong>The owner action could not be completed.</strong>
-              <p>{actionError}</p>
-            </div>
-          </section>
-        )}
 
         <section className="system-location" aria-label="Data location"><div><small>Core destination</small><strong>{coreLocation}</strong></div><div><small>Context &amp; memory</small><strong>{data.status?.memory?.storage === "neon" ? "Neon PostgreSQL" : "Storage not reported"}</strong></div><div><small>File storage</small><strong>Inventory not reported</strong></div><div><small>Web source</small><strong>{buildId}</strong></div></section>
         <TodaySummary context={data.context} administration={data.controlCenter} />
@@ -201,6 +219,8 @@ export function DashboardWorkspace({data,selectedProject,csrfToken,params={},not
 
         <ControlCenterV2
           data={data.controlCenter}
+          reviewFeedback={reviewFeedback && <ReviewStatus result={reviewFeedback} />}
+          credentialHint={credentialHint}
           activity={data.activity}
           coreConnected={coreConnected}
           activityUnavailable={activityUnavailable}

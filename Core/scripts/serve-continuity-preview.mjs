@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { Pool } from "@neondatabase/serverless";
 import { serve } from "@hono/node-server";
 import { createApp } from "../src/app.ts";
-import { createTestConfig } from "../tests/test-config.ts";
+import { createHash } from "node:crypto";
+import { createInterfaceCredentialGateway } from "../src/security/interface-credential.ts";
+import { createTestConfig, TEST_DEVICE_TOKEN } from "../tests/test-config.ts";
 import { NeonSharedContextStore } from "../src/context/neon-store.ts";
 import { SharedContextService } from "../src/context/service.ts";
 import { NeonMemoryStore } from "../src/memory/neon-store.ts";
@@ -21,7 +23,7 @@ assert(
   "An isolated test branch is required.",
 );
 const ownerId = `browser-test-${crypto.randomUUID()}`;
-const config = createTestConfig({ databaseURL, ownerId, memoryEnabled: true });
+const config = createTestConfig({ databaseURL, ownerId, memoryEnabled: true, deviceToken: crypto.randomUUID() });
 const pool = observeDatabaseErrors(new Pool({ connectionString: databaseURL }));
 for (const key of ["personal", "bobai"])
   await pool.query(
@@ -65,6 +67,15 @@ const app = createApp({
 mountBobActivity(app, sharedContextService);
 mountBobControlCenterApprovalTransaction(app, config);
 mountBobControlCenter(app, config);
-serve({ fetch: app.fetch, port: 3417, hostname: "127.0.0.1" }, () =>
+// The fixture bearer models the Web server only. A primary device
+// credential cannot perform a review, even on the loopback fixture.
+const ownerHash = createHash("sha256").update(TEST_DEVICE_TOKEN).digest("hex");
+const fetch = createInterfaceCredentialGateway(app.fetch.bind(app), config, async hash =>
+  hash === ownerHash ? {
+    id: "fixture-owner-web", surface: "web", projectKey: null,
+    scopes: ["control-center:owner", "control-center:read", "decision:review",
+      "status:read", "context:read", "activity:read"],
+  } : null);
+serve({ fetch, port: 3417, hostname: "127.0.0.1" }, () =>
   console.log("Isolated acceptance Core listening on 127.0.0.1:3417."),
 );

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   ActivityItem,
   ContextPackage,
@@ -5,6 +6,7 @@ import type {
   CoreStatus,
   DashboardData,
   InterfaceCredentialSummary,
+  PendingApproval,
   TaskPage,
   TaskDetail,
   TaskMutation,
@@ -14,7 +16,7 @@ import type {
 import { TASK_ID } from "@/lib/task-contract";
 import { getOwnerTaskBinding, taskBindingMatches, getOwnerProjectBinding, projectBindingMatches } from "@/lib/session";
 import { publicProjectReadiness, publicProjectReceipt, type ProjectCreation, type ProjectReadiness, type ProjectReceipt } from "@/lib/project-contract";
-import { signOwnerCheckpointReview } from "@/lib/session";
+import { decisionBindingMatches, ownerDecisionBinding, reviewRepositoryHash, signOwnerCheckpointReview } from "@/lib/session";
 import { CORE_ORIGIN, type CheckpointBody } from "@/lib/checkpoint-import-contract";
 
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -135,12 +137,21 @@ export function readWorkbenchCore(path: string): Promise<Response> {
   return coreResponse(path);
 }
 
+function validTaskDescription(value: unknown, requiresApproval: boolean) {
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  if (!requiresApproval) return value.length <= 2_000;
+  // Migration 002 allows 6,000 PostgreSQL characters, including supplementary Unicode.
+  return value.length <= 6_000 || (value.length <= 12_000 && Array.from(value).length <= 6_000);
+}
+
 // Do not forward the mutation API's internal owner ID or metadata to a browser.
 export function publicTask(task: TaskView & { metadata?: Record<string, unknown> }): TaskView {
+  const requiresApproval = task?.requiresApproval === true || task?.metadata?.kind === "decision_review";
   if (!task || !TASK_ID.test(task.id) || !TASK_ID.test(task.projectId)
       || !Number.isSafeInteger(task.version) || task.version < 1
       || typeof task.title !== "string" || !task.title.trim() || task.title.length > 180
-      || (task.description !== null && (typeof task.description !== "string" || task.description.length > 2_000))
+      || !validTaskDescription(task.description, requiresApproval)
       || !["open", "in_progress", "blocked", "done", "cancelled"].includes(task.status)
       || !["low", "normal", "high", "critical"].includes(task.priority) || typeof task.source !== "string"
       || !validTimestamp(task.createdAt) || !validTimestamp(task.updatedAt)
@@ -148,7 +159,6 @@ export function publicTask(task: TaskView & { metadata?: Record<string, unknown>
       || (task.completedAt !== null && !validTimestamp(task.completedAt))) {
     throw new Error("Core returned invalid task details.");
   }
-  const requiresApproval = task.requiresApproval === true || task.metadata?.kind === "decision_review";
   return {
     id: task.id, projectId: task.projectId, version: task.version, title: task.title,
     description: task.description, status: task.status, priority: task.priority,
@@ -293,9 +303,10 @@ export async function getProjectContext(
   const context = response.context;
   if (!context || context.authority?.source !== "bob-core"
       || context.request?.projectKey !== projectKey || context.request?.surface !== "web"
-      || context.project?.projectKey !== projectKey || !TASK_ID.test(context.project.id)
+      || context.project?.projectKey !== projectKey || !validProjectId(context.project.id)
       || context.project.status !== "active" || !validTimestamp(context.generatedAt)
       || !Array.isArray(context.decisions) || !Array.isArray(context.tasks)
+      || context.tasks.some(task => !task || typeof task.id !== "string" || typeof task.status !== "string")
       || !Array.isArray(context.memories) || !Array.isArray(context.recentEvents)) {
     throw new Error("Core returned an unexpected project context.");
   }
@@ -319,7 +330,42 @@ export async function getActivity(
   return response.activity;
 }
 
-export async function getControlCenterAdmin(
+const PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function validProjectId(value: unknown): value is string {
+  // Core accepts registered GUIDs including older, non-v4 project IDs.
+  return typeof value === "string" && PROJECT_ID.test(value) && value !== "00000000-0000-0000-0000-000000000000";
+}
+
+type DecisionReview = {
+  project: string;
+  expectedProjectId: string;
+  expectedDecisionTitleHash: string;
+  expectedRepositoryHash: string;
+  expectedProposalDigest: string;
+  taskId: string;
+  expectedVersion: number;
+  operationId: string;
+};
+
+// Bind the exact title without relying on browser form serialization of its line breaks.
+function decisionTitleHash(title: string) {
+  return createHash("sha256").update(title, "utf8").digest("base64url");
+}
+
+// Match the canonical field order in Core's decision_review fingerprint. Bind
+// the displayed wording without putting proposal text or rationale in the form.
+export function reviewProposalDigest(decisionTitle: string, proposal: string, reason: string | null) {
+  return createHash("sha256").update(JSON.stringify({ decisionTitle, kind: "decision_review", proposal, reason }))
+    .digest("base64url");
+}
+
+function decisionBinding(input: DecisionReview) {
+  const { baseURL, token } = configuration();
+  return ownerDecisionBinding({ ...input, coreBaseURL: baseURL, coreCredential: token });
+}
+
+async function readAdministration(
   projectKey: string,
 ): Promise<ControlCenterAdminData> {
   const query = new URLSearchParams({ project: projectKey });
@@ -327,26 +373,203 @@ export async function getControlCenterAdmin(
     `/v1/control-center?${query.toString()}`,
   );
   if (result.selectedProject?.projectKey !== projectKey) throw new Error("Core returned an unexpected control workspace.");
-  return result;
+  if (!Array.isArray(result.projects) || !Array.isArray(result.approvals) || result.approvals.length > 50
+      || result.approvals.some(item => !item || typeof item !== "object" || Array.isArray(item))) {
+    throw new Error("Approval inbox unavailable.");
+  }
+  // A review is a Web capability. Never trust one supplied by an upstream response.
+  return { ...result, approvals: result.approvals.map(item => ({ ...item, review: null })) };
 }
 
-export async function resolveDecisionApproval(input: {
-  taskId: string;
-  project: string;
+function reviewTime(value: unknown): value is string {
+  // Both Core projections emit UTC ISO timestamps. Round-trip to reject invalid
+  // calendar dates that Date.parse silently normalizes.
+  return validTimestamp(value) && new Date(value).toISOString() === value;
+}
+
+function currentReviewSnapshot(value: unknown) {
+  if (!reviewTime(value)) return false;
+  const age = Date.now() - Date.parse(value);
+  return age >= -30_000 && age <= 5 * 60_000;
+}
+
+// A recent context envelope cannot make an old, missing or contradictory
+// source check current. A bounded source can still prove a positive match.
+export function currentReviewSource(context: ContextPackage, name: "tasks" | "decisions") {
+  const source = context.sources?.[name];
+  if (source?.status !== "available" || typeof source.truncated !== "boolean"
+      || (source.truncated && !context.partial) || !currentReviewSnapshot(source.checkedAt)
+      || source.checkedAt > context.generatedAt) return false;
+  const latest = source.latestChangeAt;
+  return latest == null || (reviewTime(latest) && latest <= context.generatedAt &&
+    context[name].every(row => row && reviewTime(row.updatedAt) && row.updatedAt <= latest));
+}
+
+function reviewText(value: unknown, maximum: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= maximum
+    && value.trim() === value && !value.includes("\0");
+}
+
+// Only for detecting ambiguity. Signed proposal and receipt fields stay exact.
+function reviewTitleKey(title: string) {
+  return title.trim().normalize("NFC").toLowerCase();
+}
+
+export function verifiedReviewProject(
+  context: ContextPackage | null, admin: ControlCenterAdminData | null, projectKey: string,
+) {
+  const project = context?.project;
+  const selected = admin?.selectedProject;
+  if (!context || !project || !admin || !selected || !/^[a-z0-9][a-z0-9_-]{0,99}$/.test(projectKey)
+      || context.authority?.source !== "bob-core" || context.authority.version !== "0.2"
+      || !reviewText(context.authority.rule, 4_000)
+      || context.request?.surface !== "web" || context.request.projectKey !== projectKey
+      || typeof context.revision !== "string" || !/^[a-f0-9]{64}$/.test(context.revision)
+      || typeof context.partial !== "boolean" || !currentReviewSnapshot(context.generatedAt) || !currentReviewSnapshot(admin.generatedAt)
+      || !validProjectId(project.id) || project.id !== project.id.toLowerCase() || selected.id !== project.id
+      || project.projectKey !== projectKey || project.status !== "active" || !reviewText(project.name, 200)
+      || !(project.repository === null || reviewText(project.repository, 500))
+      || !reviewTime(project.updatedAt) || project.updatedAt > context.generatedAt || project.updatedAt > admin.generatedAt
+      || !Array.isArray(admin.projects)) return null;
+
+  // Directory entries normally omit the ID. If present it must also agree.
+  const matches = admin.projects.filter(item => item?.projectKey === projectKey);
+  if (matches.length !== 1 || [selected, ...matches].some(item =>
+    item.projectKey !== projectKey || item.status !== "active" || item.name !== project.name
+    || item.repository !== project.repository || item.updatedAt !== project.updatedAt
+    || ("id" in item && item.id !== project.id))) return null;
+  return { id: project.id, projectKey, repository: project.repository };
+}
+
+// Match SharedContextService.proposeDecision. The original task source is
+// retained on revision, but the description credits the revising surface.
+function reviewDescription(item: PendingApproval) {
+  const describe = (reason: string | null) => [
+    `Decision proposed by ${item.surface ?? item.source}.`,
+    "",
+    item.proposal,
+    ...(reason ? ["", `Reason: ${reason}`] : []),
+    "",
+    "This proposal is not authoritative until the owner approves it.",
+  ].join("\n");
+  const full = describe(item.reason);
+  return full.length <= 6_000 ? full : describe("See the full reason in Approvals.");
+}
+
+function completeReview(item: PendingApproval, admin: ControlCenterAdminData, context: ContextPackage) {
+  if (typeof item.id !== "string" || !TASK_ID.test(item.id) || item.id !== item.id.toLowerCase()
+      || ("projectId" in item && item.projectId !== context.project.id)
+      || admin.approvals.filter(other => typeof other.id === "string" && other.id.toLowerCase() === item.id).length !== 1
+      || !Number.isSafeInteger(item.version) || item.version < 1 || item.version > 2_147_483_647
+      || !["open", "in_progress", "blocked"].includes(item.status)
+      || !["low", "normal", "high", "critical"].includes(item.priority)
+      || typeof item.title !== "string" || !item.title.trim() || item.title.length > 180 || item.title.includes("\0") || !reviewText(item.decisionTitle, 300)
+      || !reviewText(item.proposal, 6_000) || !(item.reason === null || reviewText(item.reason, 6_000))
+      || !reviewText(item.source, 100) || !(item.surface === null || reviewText(item.surface, 100))
+      || !(item.interfaceId === null || reviewText(item.interfaceId, 500))
+      || !reviewTime(item.createdAt) || !reviewTime(item.updatedAt)
+      || item.createdAt > item.updatedAt || item.updatedAt > admin.generatedAt
+      || item.updatedAt > context.generatedAt || !currentReviewSource(context, "tasks")) return false;
+
+  const title = reviewTitleKey(item.decisionTitle);
+  if (admin.approvals.some(other => other !== item && typeof other.decisionTitle === "string"
+      && reviewTitleKey(other.decisionTitle) === title)) return false;
+
+  // The shared context is bounded. A task may be absent, but a returned
+  // record for the same ID must agree with the inbox snapshot.
+  const matches = context.tasks.filter(task => typeof task?.id === "string" && task.id.toLowerCase() === item.id);
+  if (!matches.length) return context.sources?.tasks?.truncated === true;
+  return matches.length === 1 && matches.every(task =>
+    task.id === item.id && task.version === item.version && task.status === item.status && task.updatedAt === item.updatedAt
+    && task.title === item.title && task.source === item.source && task.priority === item.priority
+    && task.projectId === context.project.id && task.description === reviewDescription(item)
+    && (!("createdAt" in task) || task.createdAt === item.createdAt)
+    && (!("completedAt" in task) || task.completedAt === null)
+    && ("metadata" in task && (task.metadata as {kind?:unknown} | null)?.kind === "decision_review")
+    && (!("requiresApproval" in task) || task.requiresApproval === true));
+}
+
+export function matchingReviewDecision(context: ContextPackage, decisionId: string | null, digest: string) {
+  if (!decisionId) return false;
+  const matches = context.decisions.filter(row =>
+    typeof row?.id === "string" && row.id.toLowerCase() === decisionId.toLowerCase());
+  const decision = matches[0];
+  if (matches.length !== 1 || decision.id !== decisionId || decision.projectId !== context.project.id
+      || decision.status !== "active" || !reviewTime(decision.updatedAt) || decision.updatedAt > context.generatedAt
+      || !reviewText(decision.title, 300) || !reviewText(decision.decision, 6_000)
+      || !(decision.reason === null || reviewText(decision.reason, 6_000))
+      || reviewProposalDigest(decision.title, decision.decision, decision.reason) !== digest) return false;
+  // Core treats titles as case-insensitive. Another active row with the same
+  // title would make this read ambiguous even if it had a different UUID.
+  const key = reviewTitleKey(decision.title);
+  return !context.decisions.some(row => row !== decision && row?.status === "active"
+    && typeof row.title === "string" && reviewTitleKey(row.title) === key);
+}
+
+async function prepareReviews(
+  projectKey: string, context: ContextPackage | null, result: ControlCenterAdminData, errors: string[],
+) {
+  const project = verifiedReviewProject(context, result, projectKey);
+  if (!project || !context) {
+    if (result.approvals.length) errors.push(context && result.selectedProject.id
+      ? "Review unavailable. Project snapshots disagree or lack verification details. Refresh the workspace."
+      : "Review unavailable. Project identity could not be verified. Refresh the workspace.");
+    return result;
+  }
+  const expectedProjectId = project.id;
+  const expectedRepositoryHash = reviewRepositoryHash(project.repository);
+  const approvals = await Promise.all(result.approvals.map(async approval => {
+    if (!completeReview(approval, result, context)) return approval;
+    const operationId = crypto.randomUUID();
+    const expectedDecisionTitleHash = decisionTitleHash(approval.decisionTitle);
+    const expectedProposalDigest = reviewProposalDigest(approval.decisionTitle, approval.proposal, approval.reason);
+    const evidence = { expectedDecisionTitleHash, expectedRepositoryHash, expectedProposalDigest };
+    const binding = await decisionBinding({ project: projectKey, expectedProjectId, ...evidence,
+      taskId: approval.id, expectedVersion: approval.version, operationId });
+    return { ...approval, review: { binding, operationId, ...evidence } };
+  }));
+  if (approvals.some(item => !item.review)) errors.push("Review unavailable for incomplete or conflicting proposals. Refresh the workspace.");
+  return { ...result, approvals };
+}
+
+export async function getControlCenterAdmin(projectKey: string): Promise<ControlCenterAdminData> {
+  const result = await readAdministration(projectKey);
+  if (!result.approvals.length) return result;
+  const context = await getProjectContext(projectKey).catch(() => null);
+  return prepareReviews(projectKey, context, result, []);
+}
+
+export async function resolveDecisionApproval(input: DecisionReview & {
+  binding: string;
   action: "approve" | "reject";
   note?: string;
-}): Promise<{ resolution: string; decisionTitle: string }> {
-  return requestCore<{ resolution: string; decisionTitle: string }>(
-    `/v1/control-center/approvals/${encodeURIComponent(input.taskId)}`,
-    {
-      method: "POST",
-      body: {
-        project: input.project,
-        action: input.action,
-        ...(input.note ? { note: input.note } : {}),
-      },
-    },
+}) {
+  const { taskId, project, expectedProjectId, expectedVersion, operationId, action, note } = input;
+  if (!decisionBindingMatches(input.binding, await decisionBinding(input))) {
+    throw new CoreRequestError("Review changed.", 409, "approval_binding_changed");
+  }
+  // An older resolver ignores unknown fields. Never fall back to its unversioned endpoint.
+  const receipt = await requestCore<Record<string, unknown>>(
+    `/v1/control-center/approvals/${encodeURIComponent(taskId)}/review`,
+    { method: "POST", body: { project, expectedProjectId, expectedVersion, operationId, action,
+      expectedRepositoryHash: input.expectedRepositoryHash, expectedProposalDigest: input.expectedProposalDigest,
+      ...(note ? { note } : {}) } },
   );
+  const resolution: "approved" | "rejected" = action === "approve" ? "approved" : "rejected";
+  if (receipt.proposalDigest !== input.expectedProposalDigest || receipt.repositoryHash !== input.expectedRepositoryHash ||
+      receipt.taskId !== taskId || receipt.projectId !== expectedProjectId ||
+      receipt.reviewedVersion !== expectedVersion || receipt.resolvedVersion !== expectedVersion + 1 ||
+      receipt.operationId !== operationId || typeof receipt.eventId !== "string" || !TASK_ID.test(receipt.eventId) ||
+      receipt.resolution !== resolution || typeof receipt.idempotent !== "boolean" ||
+      typeof receipt.requestId !== "string" || !receipt.requestId.trim() ||
+      typeof receipt.decisionTitle !== "string" || !receipt.decisionTitle.trim() ||
+      decisionTitleHash(receipt.decisionTitle) !== input.expectedDecisionTitleHash ||
+      (action === "approve" ? typeof receipt.decisionId !== "string" || !TASK_ID.test(receipt.decisionId)
+        : receipt.decisionId !== null)) {
+    throw new Error("Unconfirmed decision receipt.");
+  }
+  const receiptDigest = createHash("sha256").update(JSON.stringify(receipt)).digest("base64url");
+  return { resolution, operationId, receiptDigest, decisionId: receipt.decisionId as string | null };
 }
 
 export async function setInterfaceCredentialEnabled(input: {
@@ -376,6 +599,25 @@ function settledValue<T>(
   return null;
 }
 
+// The dashboard's active list and the result message must agree. Withhold
+// the whole section on unsafe rows rather than reporting a false empty list.
+function dashboardContext(context: ContextPackage | null): ContextPackage | null {
+  if (!context || context.sources?.decisions?.status !== "available") return context;
+  const ids = new Set<string>();
+  const valid = currentReviewSource(context, "decisions") && context.decisions.every(row => {
+    if (!row || !validProjectId(row.id) || ids.has(row.id.toLowerCase()) || row.projectId !== context.project.id
+        || row.status !== "active" || !reviewTime(row.updatedAt) || row.updatedAt > context.generatedAt
+        || typeof row.title !== "string" || typeof row.decision !== "string" || typeof row.source !== "string"
+        || !(row.reason === null || typeof row.reason === "string")) return false;
+    ids.add(row.id.toLowerCase());
+    return true;
+  });
+  if (valid) return context;
+  return { ...context, partial: typeof context.partial === "boolean" ? true : context.partial, decisions: [], sources: {
+    ...context.sources, decisions: { ...context.sources.decisions, status: "unavailable" },
+  } };
+}
+
 export async function getDashboardData(
   projectKey: string,
 ): Promise<DashboardData> {
@@ -384,19 +626,23 @@ export async function getDashboardData(
       getCoreStatus(),
       getProjectContext(projectKey),
       getActivity(projectKey, 80),
-      getControlCenterAdmin(projectKey),
+      readAdministration(projectKey),
     ]);
   const errors: string[] = [];
+  const context = settledValue(contextResult, "Project context", errors);
+  const administration = settledValue(controlCenterResult, "Control Center administration", errors);
+  // Sign only against the exact two snapshots the owner will see.
+  const controlCenter = administration && await prepareReviews(projectKey, context, administration, errors)
+    .catch(() => {
+      errors.push("Review unavailable. Refresh the workspace and verify owner access.");
+      return administration;
+    });
 
   return {
     status: settledValue(statusResult, "Core status", errors),
-    context: settledValue(contextResult, "Project context", errors),
+    context: dashboardContext(context),
     activity: settledValue(activityResult, "Activity", errors) ?? [],
-    controlCenter: settledValue(
-      controlCenterResult,
-      "Control Center administration",
-      errors,
-    ),
+    controlCenter,
     errors,
   };
 }

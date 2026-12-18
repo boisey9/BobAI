@@ -22,6 +22,7 @@ import {
   type TaskItem,
 } from "../context/types.js";
 import type { InterfaceCredentialScope } from "../security/interface-credential.js";
+import { contextFocusInputSchema, contextFocusOutputSchema } from "../context/focus.js";
 import { handoffSchema } from "../context/routes.js";
 
 const READ_ONLY_MCP_INSTRUCTIONS =
@@ -40,7 +41,6 @@ const projectKeySchema = z
 
 const contextSurfaceSchema = z
   .enum(CONTEXT_SURFACES)
-  .default("other")
   .describe(
     "Client surface requesting context: bobai, codex, copilot, chatgpt, web, or other.",
   );
@@ -75,6 +75,7 @@ const eventOutputSchema = z.object({
 });
 
 const contextOutputSchema = z.object({
+  focus: contextFocusOutputSchema.optional(),
   revision: z.string(),
   partial: z.boolean(),
   sources: z.record(
@@ -187,6 +188,7 @@ export type BobMcpHandlerOptions = {
 function toMcpContext(context: SharedContextPackage): BobMcpContext {
   return {
     authority: context.authority,
+    ...(context.focus ? { focus: context.focus } : {}),
     revision: context.revision,
     partial: context.partial,
     sources: context.sources,
@@ -355,6 +357,9 @@ function registerContextTool(
           .describe(
             "Current task or objective, used to retrieve relevant approved memory.",
           ),
+        focus: contextFocusInputSchema.optional().describe(
+          "Optional exact check on a bound non-Personal project. Supply matching projectKey, surface and stored expectedProjectId. Check one task by ID and optional expectedVersion, or noncancelled title including completed tasks. Completed and cancelled task descriptions are omitted. decisionTitle adds separate active decision and pending review evidence. Check each status and timestamp. No write authority or global completeness is implied.",
+        ),
         surface: contextSurfaceSchema.optional(),
       }),
       outputSchema: contextOutputSchema,
@@ -365,9 +370,14 @@ function registerContextTool(
         openWorldHint: false,
       },
     },
-    async ({ projectKey, task, surface }) => {
+    async ({ projectKey, task, surface, focus }) => {
+      if (focus && (!binding.projectKey || !binding.surface || projectKey !== binding.projectKey ||
+        surface !== binding.surface || projectKey === "personal")) {
+        return toolError("Focused context requires the matching bound project and surface.");
+      }
       try {
         const context = await sharedContextService.build({
+          ...(focus ? { focus } : {}),
           projectKey: binding.projectKey ?? projectKey,
           ...(task ? { task } : {}),
           surface: binding.surface ?? surface ?? "other",

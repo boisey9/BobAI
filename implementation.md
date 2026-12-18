@@ -1,6 +1,12 @@
 # BobAI Implementation Index
 
-Last updated: 2026-11-22. The dated sections below retain their original evidence.
+Last updated December 18, 2026. The dated sections below retain their original evidence.
+
+**[Phase 1.1 release checks and live synchronization](docs/changes/2026-12-18-phase-1-1-release.md)** — On PR 55 the installed ChatGPT connection created a BobAI task, Codex updated it by ID and version, and both connections and Workbench agreed. Exact retries returned the original receipts. The encrypted USB restore passed with the release-only Mac identity. [Draft PR 56](https://github.com/boisey9/BobAI/pull/56) binds owner actions to the reviewed content and repository, protects private decision events and checks the freshness of decision readback. Local tests passed. Independent qualification, the owner walkthrough, deployment and hosted acceptance are pending.
+
+**Bob Personal Prototype 1.0 · [Phase 1.1 focused context and owner approval integrity](docs/changes/2026-12-17-bob-personal-phase-1-1.md)** — Local candidate on the PR #55 baseline. Scoped MCP checks preserve partial history. Core verifies the proposal version and records one review outcome per operation. Web requires a signed review and validates the receipt. Both type checks, the local Web build, 327 selected tests, 13 isolated PostgreSQL tests and a synthetic browser exercise passed. Independent review, owner acceptance, publication, deployment, live reconciliation and device work remain pending.
+
+**Bob Personal Prototype 1.0 · [ChatGPT and Codex continuity](docs/changes/2026-12-17-bob-personal-client-alignment.md)** — Local preparation from PR #55. Both authenticated reads returned the same BobAI revision with bounded history. Core type checking and 103 focused tests passed. Real client task acceptance and live record reconciliation remain pending. No runtime change or deployment.
 
 Workbench single-project Core boundary, 2026-11-22: **local, default-off activation guard** on `codex/workbench-bobai-core-boundary`, based on merged PR #54 `43304db`. The [change record](docs/changes/2026-11-22-workbench-core-project-boundary.md) describes pinning the same project at Core and Web. Independent recovery with fresh USB evidence remains a prerequisite for the rollout.
 
