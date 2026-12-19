@@ -90,6 +90,14 @@ The job uses at most three total storage attempts within one 60-second operation
 
 1. Record the incident start, selected backup UUID/snapshot time, source and destination instance IDs, and the last known successful operation time. Do not record content or credentials. Download all three files from private storage into a protected operator directory.
 2. Create an isolated PostgreSQL 18 branch and an **empty** database using `TEMPLATE template0`. Do not attach a public Bob deployment yet. Save its direct URL in a new mode-0600 file outside the repository. Keep the source database and deployment available for rollback.
+
+   Match the source encoding, locale provider, locale, character classification and collation before restoring. The December 18 source used UTF-8 and the built-in `C.UTF-8` locale. On a plain `C` destination the generated `bob_memory_items.search_document` vector can change during restore even when counts and constraints match. Compare the settings on both databases. Always require a complete content fingerprint match.
+
+   ```sql
+   SELECT pg_encoding_to_char(encoding), datlocprovider, datlocale, datctype, datcollate
+   FROM pg_catalog.pg_database WHERE datname = current_database();
+   ```
+
 3. Install PostgreSQL 18 client tools and age from official packages. From `Core/` run:
 
    ```sh

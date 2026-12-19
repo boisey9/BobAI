@@ -2,10 +2,27 @@ import { reviewEnabled, workbenchLayoutReviewEnabled, workbenchReadReviewEnabled
 import {workspaceEntryEnabled} from "./lib/workflow-entry";
 import { ownerWorkbenchEnabled, ownerWorkbenchPath, ownerWorkbenchReadsEnabled, ownerWorkbenchReadsPath } from "./lib/workbench/owner-preview";
 import { NextResponse,type NextRequest } from "next/server";
+import { reviewCookieName } from "./lib/review-cookie";
+import { TASK_ID } from "./lib/task-contract";
 
-// Local fixture review only. Block before rendering so streaming cannot turn
-// the page-level notFound response into a 200. Existing app routes are untouched.
 export function proxy(request:NextRequest) {
+  if (request.nextUrl.pathname === "/") {
+    const response = NextResponse.next();
+    const id = request.nextUrl.searchParams.get("review");
+    if (request.method === "GET" && id && TASK_ID.test(id)) {
+      const name = reviewCookieName(id);
+      if (request.cookies.has(name)) {
+        // Expire only the matching proof, even after a worker miss or an expired session.
+        // Set the outgoing header directly. Next merges response.cookies changes into
+        // the incoming cookie store, which would erase the proof before page verification.
+        const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+        response.headers.append("Set-Cookie", `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict${secure}`);
+        response.headers.set("Cache-Control", "private, no-store");
+      }
+    }
+    return response;
+  }
+  // Block fixture routes before streaming can turn a page-level notFound into a 200.
   if (request.nextUrl.pathname === ownerWorkbenchReadsPath) {
     if (!ownerWorkbenchReadsEnabled()) return new NextResponse("Not found", { status: 404 });
     if (request.method !== "GET" && request.method !== "HEAD") {
@@ -32,4 +49,7 @@ export function proxy(request:NextRequest) {
   }
   return NextResponse.next();
 }
-export const config = { matcher: ["/workbench", "/workbench/reads", "/review/:path*", "/api/review/:path*", "/prototype/project-workflow/:path*","/work/:path*","/api/workflow/:path*"] };
+export const config = { matcher: [
+  { source: "/", has: [{ type: "query", key: "review" }] },
+  "/workbench", "/workbench/reads", "/review/:path*", "/api/review/:path*", "/prototype/project-workflow/:path*","/work/:path*","/api/workflow/:path*",
+] };

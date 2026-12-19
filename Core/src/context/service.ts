@@ -9,6 +9,8 @@ export {
   SharedContextTaskVersionError,
   SharedContextTaskAmbiguousError,
 } from "./operations.js";
+import { readContextFocus, type ContextFocusInput } from "./focus.js";
+import { PROPOSAL_SUMMARY, sharedEvent } from "./shared-event.js";
 import type { OwnerWorkbenchProject } from "../config.js";
 import type { MemoryService } from "../memory/service.js";
 import type { MemoryItem } from "../memory/types.js";
@@ -85,6 +87,7 @@ function taskView(task: TaskItem) {
 }
 
 type BuildContextInput = {
+  focus?: ContextFocusInput;
   projectKey: string;
   task?: string;
   surface?: ContextSurface;
@@ -200,7 +203,9 @@ function toSharedMemory(item: MemoryItem): SharedContextMemory {
 function reviewTaskTitle(title: string): string {
   const prefix = "Review decision: ";
   const maxTitleLength = 180;
-  return `${prefix}${title}`.slice(0, maxTitleLength);
+  // The display limit uses UTF-16 units. Never split an astral character:
+  // PostgreSQL jsonb rejects the dangling surrogate in an event or receipt.
+  return `${prefix}${title}`.slice(0, maxTitleLength).replace(/[\uD800-\uDBFF]$/, "");
 }
 
 export class SharedContextService {
@@ -280,6 +285,11 @@ export class SharedContextService {
       ? await this.requireWorkbenchProject(binding)
       : await this.requireProject(projectKey);
 
+    if (input.focus && (
+      project.ownerId !== this.ownerId || project.projectKey !== projectKey ||
+      projectKey === "personal" || project.id !== input.focus.expectedProjectId
+    )) throw new SharedContextProjectBindingError();
+
     const checkedAt = new Date().toISOString();
     const results = await Promise.allSettled([
       this.store.listActiveDecisions(this.ownerId, project.id, 21),
@@ -307,9 +317,14 @@ export class SharedContextService {
       };
       return values.slice(0, limit);
     }
-    const decisions = section("decisions", results[0], 20);
-    const tasks = section("tasks", results[1], 20);
-    const recentEvents = section("events", results[2], 12);
+    // Decisions and resolved reviews may contain private owner notes.
+    // Keep audit data in the store, outside the shared REST/chat projection.
+    const decisions = section("decisions", results[0], 20)
+      .map(decision => ({ ...decision, metadata: {} }));
+    const tasks = section("tasks", results[1], 20)
+      .map(task => task.metadata.kind === "decision_review"
+        ? { ...task, metadata: { kind: "decision_review" } } : task);
+    const recentEvents = section("events", results[2], 12).map(sharedEvent);
     const memories = section("memories", results[3], this.memoryLimit);
     if (!this.memoryService) sources.memories.status = "unavailable";
     const handoffs = section("handoffs", results[4], 4);
@@ -329,6 +344,12 @@ export class SharedContextService {
       ]),
     });
 
+    // Targeted checks do not upgrade global completeness or change its revision.
+    const focus = input.focus
+      ? await readContextFocus(this.store, this.ownerId, projectKey, input.focus)
+      : undefined;
+    if (focus === null) throw new SharedContextProjectBindingError();
+
     const sharedContext: SharedContextPackage = {
       authority: {
         source: "bob-core",
@@ -347,6 +368,7 @@ export class SharedContextService {
             project.projectKey === "personal" ? "personal" : "project",
         },
       },
+      ...(focus ? { focus } : {}),
       revision,
       partial,
       sources,
@@ -374,12 +396,9 @@ export class SharedContextService {
   async listActivity(input: ListActivityInput = {}): Promise<ActivityItem[]> {
     const limit = Math.max(1, Math.min(input.limit ?? 50, 100));
 
-    if (!input.projectKey) {
-      return this.store.listRecentActivity(this.ownerId, limit);
-    }
-
-    const project = await this.requireProject(input.projectKey);
-    return this.store.listRecentActivity(this.ownerId, limit, project.id);
+    const project = input.projectKey ? await this.requireProject(input.projectKey) : undefined;
+    const events = await this.store.listRecentActivity(this.ownerId, limit, project?.id);
+    return events.map(sharedEvent);
   }
 
   async recordActivity(input: RecordActivityInput): Promise<void> {
@@ -695,19 +714,23 @@ export class SharedContextService {
         const proposal = input.proposal.trim();
         const reason = input.reason?.trim() || null;
         const taskTitle = reviewTaskTitle(title);
-        let reviewTask = await store.findTaskByTitle(
-          this.ownerId,
-          project.id,
-          taskTitle,
-        );
-        const description = [
+        // A display title can collide with a normal task or be truncated. Only
+        // revise pending review records for the full decision title.
+        let reviewTask = await store.findPendingReviewByTitle(this.ownerId, project.id, title);
+        // Migration 002 caps descriptions at 6,000 characters. Preserve
+        // the exact proposal and reason in the owner review metadata.
+        const describe = (detail: string | null) => [
           `Decision proposed by ${input.actor.surface}.`,
           "",
           proposal,
-          ...(reason ? ["", `Reason: ${reason}`] : []),
+          ...(detail ? ["", `Reason: ${detail}`] : []),
           "",
           "This proposal is not authoritative until the owner approves it.",
         ].join("\n");
+        const fullDescription = describe(reason);
+        const description = fullDescription.length <= 6_000
+          ? fullDescription
+          : describe("See the full reason in Approvals.");
         const reviewMetadata = {
           kind: "decision_review",
           operationId: input.operationId,
@@ -718,7 +741,7 @@ export class SharedContextService {
           reason,
         };
 
-        if (!reviewTask || reviewTask.status === "cancelled") {
+        if (!reviewTask) {
           reviewTask = await store.createTask({
             ownerId: this.ownerId,
             projectId: project.id,
@@ -729,33 +752,33 @@ export class SharedContextService {
             metadata: reviewMetadata,
           });
         } else {
-          reviewTask =
-            (await store.updateTask({
-              ownerId: this.ownerId,
-              projectId: project.id,
-              taskId: reviewTask.id,
-              description,
-              status: "open",
-              priority: "high",
-              metadata: reviewMetadata,
-            })) ?? reviewTask;
+          const revised = await store.updateTask({
+            ownerId: this.ownerId,
+            projectId: project.id,
+            taskId: reviewTask.id,
+            expectedVersion: reviewTask.version,
+            description,
+            status: "open",
+            priority: "high",
+            metadata: reviewMetadata,
+          });
+          if (!revised) throw new SharedContextTaskNotFoundError(taskTitle);
+          reviewTask = revised;
         }
 
         await store.recordEvent({
           ownerId: this.ownerId,
           projectId: project.id,
           eventType: "decision.proposed",
-          summary: `Decision proposed by ${input.actor.surface}: ${title}`,
+          summary: PROPOSAL_SUMMARY,
           source: input.actor.surface,
           details: {
             operationId: input.operationId,
             interfaceId: input.actor.interfaceId,
             surface: input.actor.surface,
             decisionTitle: title,
-            proposal,
-            reason,
             reviewTaskId: reviewTask.id,
-            reviewTaskTitle: reviewTask.title,
+            reviewVersion: reviewTask.version,
             approvalRequired: true,
           },
         });

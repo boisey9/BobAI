@@ -1,3 +1,4 @@
+import type { ContextFocus, ContextFocusInput, FocusRows } from "./focus.js";
 import type { MemoryItem } from "../memory/types.js";
 import type { OperationInput } from "./operations.js";
 
@@ -144,6 +145,7 @@ export type UpdateProjectTaskInput = {
 
 export interface SharedContextStore {
   createProject(input: CreateProjectInput): Promise<ProjectItem>;
+  readFocus(ownerId: string, projectKey: string, input: ContextFocusInput): Promise<FocusRows | null>;
   readTaskById(
     ownerId: string,
     projectId: string,
@@ -193,6 +195,11 @@ export interface SharedContextStore {
     limit: number,
     projectId?: string,
   ): Promise<ActivityItem[]>;
+  findPendingReviewByTitle(
+    ownerId: string,
+    projectId: string,
+    decisionTitle: string,
+  ): Promise<TaskItem | null>;
   findTaskByTitle(
     ownerId: string,
     projectId: string,
@@ -234,6 +241,7 @@ export type ContextSource = {
 };
 
 export type SharedContextPackage = {
+  focus?: ContextFocus;
   revision: string;
   partial: boolean;
   sources: Record<

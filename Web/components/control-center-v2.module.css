@@ -52,7 +52,7 @@
 
 .projectPicker select,
 .projectPicker button,
-.approvalForm input,
+.approvalForm textarea,
 .approvalForm button,
 .credentialForm button {
   min-height: 42px;
@@ -321,6 +321,13 @@
   text-transform: capitalize;
 }
 
+.approvalCard h3,
+.approvalCard > p,
+.approvalCard blockquote {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .approvalCard h3 {
   margin: 12px 0 8px;
   font-size: 0.94rem;
@@ -361,11 +368,22 @@
   font-weight: 680;
 }
 
-.approvalForm input {
+.approvalForm textarea {
   width: 100%;
   min-width: 0;
-  padding: 0 11px;
-  font-size: 0.7rem;
+  padding: 9px 11px;
+  resize: vertical;
+  font-size: 0.875rem;
+}
+
+.approvalForm p {
+  overflow-wrap: anywhere;
+}
+
+.approvalForm textarea:focus-visible,
+.approvalForm p:focus {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
 }
 
 .approvalForm > div {

@@ -44,6 +44,7 @@ export type ProjectItem = {
 
 export type DecisionItem = {
   id: string;
+  projectId?: string;
   title: string;
   decision: string;
   reason: string | null;
@@ -53,6 +54,7 @@ export type DecisionItem = {
 };
 
 export type TaskItem = {
+  projectId?: string;
   version?: number;
   id: string;
   title: string;
@@ -152,6 +154,14 @@ export type InterfaceCredentialSummary = {
 
 export type PendingApproval = {
   id: string;
+  version: number;
+  review?: {
+    operationId: string;
+    binding: string;
+    expectedDecisionTitleHash: string;
+    expectedProposalDigest: string;
+    expectedRepositoryHash: string;
+  } | null;
   title: string;
   decisionTitle: string;
   proposal: string;
@@ -172,7 +182,7 @@ export type OAuthConnections = {
 export type ControlCenterAdminData = {
   oauthConnections?: OAuthConnections;
   projects: ProjectItem[];
-  selectedProject: ProjectItem;
+  selectedProject: ProjectItem & { id?: string };
   interfaces: InterfaceCredentialSummary[];
   legacyCredentialCount: number;
   approvals: PendingApproval[];

@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { cookies, headers } from "next/headers";
 import { cache } from "react";
 import { ownerAuthEnabled, ownerEmail, withOwnerAuth } from "./owner-auth";
@@ -10,6 +10,7 @@ const CSRF_PURPOSE = "bob-control-owner-action";
 type SessionPayload = {
   sub: "owner";
   exp: number;
+  nonce: string;
 };
 
 function requiredEnvironment(name: string): string {
@@ -68,6 +69,8 @@ export function createSessionToken(now = Date.now()): string {
   const payload: SessionPayload = {
     sub: "owner",
     exp: Math.floor(now / 1_000) + SESSION_LIFETIME_SECONDS,
+    // Two legacy sign-ins in the same second must have distinct review bindings.
+    nonce: randomUUID(),
   };
   const encoded = Buffer.from(JSON.stringify(payload), "utf8").toString(
     "base64url",
@@ -183,6 +186,40 @@ export const ownerSessionCookie = {
     maxAge: SESSION_LIFETIME_SECONDS,
   },
 };
+
+export function reviewRepositoryHash(repository: string | null): string {
+  return digest(JSON.stringify(repository)).toString("base64url");
+}
+
+// Consistency proof for one server-rendered decision form. Owner auth and CSRF still apply.
+export async function ownerDecisionBinding(input: {
+  coreBaseURL: string; coreCredential: string; project: string; expectedProjectId: string;
+  taskId: string; expectedVersion: number; operationId: string; expectedDecisionTitleHash: string;
+  expectedProposalDigest: string; expectedRepositoryHash: string;
+}): Promise<string> {
+  const token = await currentSessionToken();
+  if (!token) throw new Error("Owner session required.");
+  return sign(JSON.stringify([
+    "bob-owner-decision-review-v3", token, input.coreBaseURL, input.coreCredential,
+    input.project, input.expectedProjectId, input.taskId, input.expectedVersion, input.operationId,
+    input.expectedDecisionTitleHash, input.expectedProposalDigest, input.expectedRepositoryHash,
+  ]));
+}
+
+/** The browser receives only this proof. The short-lived record stays on the server. */
+export async function ownerReviewFeedbackBinding(payload: string): Promise<string> {
+  const token = await currentSessionToken();
+  if (!token) throw new Error("Owner session required.");
+  return sign(JSON.stringify([
+    "bob-owner-review-feedback-v1", token, ownerAuthEnabled() ? ownerEmail() : "legacy-sole-owner",
+    process.env.BOB_AUTH_BASE_URL, process.env.VERCEL_ENV, process.env.BOB_CORE_BASE_URL,
+    requiredEnvironment("BOB_CORE_DEVICE_TOKEN"), payload,
+  ]));
+}
+
+export function decisionBindingMatches(candidate: string, expected: string): boolean {
+  return /^[A-Za-z0-9_-]{43}$/.test(candidate) && safeTextEqual(candidate, expected);
+}
 
 /** Owner-only review consistency proof; never an authorization credential. */
 export async function signOwnerCheckpointReview(input: { payload: string; coreBaseURL: string; coreCredential: string }): Promise<string> {
