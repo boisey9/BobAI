@@ -7,6 +7,8 @@ struct BobControlCenterView: View {
     @State private var coreStatus: BobCoreClient.CoreStatus?
     @State private var activity: [BobCoreClient.ActivityItem] = []
     @State private var isLoading = false
+    @State private var activityLoaded = false
+    @State private var refreshID = UUID()
     @State private var errorMessage: String?
 
     var body: some View {
@@ -62,7 +64,7 @@ struct BobControlCenterView: View {
                     .accessibilityLabel("Refresh Bob activity")
                 }
             }
-            .task {
+            .task(id: configuration.connection.sessionID) {
                 await refresh()
             }
         }
@@ -81,9 +83,9 @@ struct BobControlCenterView: View {
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Operational overview")
+                    Text("Server health")
                         .font(.headline)
-                    Text("What Bob did — not private reasoning")
+                    Text("Service checks are separate from workspace access.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -98,27 +100,27 @@ struct BobControlCenterView: View {
             ) {
                 statusCard(
                     title: "Core",
-                    value: coreStatus?.status.capitalized ?? (configuration.isConfigured ? "Checking" : "Offline"),
+                    value: coreStatus?.status.capitalized ?? (isLoading ? "Checking" : "Unknown"),
                     icon: "cpu",
                     isHealthy: coreStatus?.status == "ready"
                 )
                 statusCard(
                     title: "Memory",
-                    value: coreStatus?.memory?.enabled == true ? "Online" : "Unavailable",
+                    value: coreStatus?.memory.map { $0.enabled ? "Enabled" : "Disabled" } ?? "Unknown",
                     icon: "brain.head.profile",
                     isHealthy: coreStatus?.memory?.enabled == true
                 )
                 statusCard(
                     title: "Shared Context",
-                    value: coreStatus?.sharedContext?.enabled == true ? "v\(coreStatus?.sharedContext?.version ?? "0.2")" : "Unavailable",
+                    value: coreStatus?.sharedContext.map { $0.enabled ? "v\($0.version)" : "Disabled" } ?? "Unknown",
                     icon: "square.stack.3d.up",
                     isHealthy: coreStatus?.sharedContext?.enabled == true
                 )
                 statusCard(
                     title: "Activity",
-                    value: "\(activity.count) recent",
+                    value: activityLoaded ? "\(activity.count) recent" : (isLoading ? "Loading" : "Unknown"),
                     icon: "list.bullet.rectangle.portrait",
-                    isHealthy: errorMessage == nil
+                    isHealthy: activityLoaded
                 )
             }
         }
@@ -165,7 +167,7 @@ struct BobControlCenterView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Recent activity")
                         .font(.title3.weight(.bold))
-                    Text("All registered Bob projects")
+                    Text("Workspace · \(configuration.workspaceTitle)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -180,9 +182,9 @@ struct BobControlCenterView: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 20)
-            } else if activity.isEmpty {
+            } else if activityLoaded && activity.isEmpty {
                 emptyState
-            } else {
+            } else if activityLoaded {
                 LazyVStack(spacing: 10) {
                     ForEach(activity) { item in
                         activityRow(item)
@@ -259,7 +261,7 @@ struct BobControlCenterView: View {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Activity unavailable")
+                Text("Some checks are unavailable")
                     .font(.subheadline.weight(.semibold))
                 Text(message)
                     .font(.caption)
@@ -276,27 +278,35 @@ struct BobControlCenterView: View {
 
     @MainActor
     private func refresh() async {
+        let id = UUID()
+        refreshID = id
+        let session = configuration.connection.sessionID
+        coreStatus = nil
+        activity = []
+        activityLoaded = false
+        errorMessage = nil
+        isLoading = false
         guard configuration.isConfigured else {
-            coreStatus = nil
-            activity = []
             errorMessage = "Connect Bob Core in Settings to view operational activity."
             return
         }
 
         isLoading = true
-        defer { isLoading = false }
-
         let client = BobCoreClient(configuration: configuration)
-
-        do {
-            async let statusRequest = client.status()
-            async let activityRequest = client.activity(limit: 50)
-            coreStatus = try await statusRequest
-            activity = try await activityRequest
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        let project = configuration.projectKey
+        async let statusRequest = try? client.status()
+        async let activityRequest = try? client.activity(projectKey: project, limit: 50)
+        let (status, items) = await (statusRequest, activityRequest)
+        guard refreshID == id, session == configuration.connection.sessionID else { return }
+        isLoading = false
+        coreStatus = status
+        if let items, items.allSatisfy({ $0.projectKey == project }) {
+            activity = items
+            activityLoaded = true
         }
+        let missing = [status == nil ? "server health" : nil, activityLoaded ? nil : "workspace activity"]
+            .compactMap { $0 }
+        if !missing.isEmpty { errorMessage = "Could not load " + missing.joined(separator: " or ") + "." }
     }
 
     private func sourceIcon(_ source: String) -> String {

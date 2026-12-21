@@ -38,6 +38,7 @@ export class OpenAIResponsesProvider implements AIProvider {
         instructions: buildBobInstructions(
           context?.memoryContext,
           context?.sharedContext,
+          context?.replyStyle,
         ),
         input: messages.map((message) => ({
           role: message.role,

@@ -105,6 +105,7 @@ export class ZAIChatCompletionsProvider implements AIProvider {
             content: buildBobInstructions(
               context?.memoryContext,
               context?.sharedContext,
+              context?.replyStyle,
             ),
           },
           ...messages.map((message) => ({

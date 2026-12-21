@@ -2,7 +2,7 @@ import Foundation
 
 @MainActor
 protocol BobServiceProtocol {
-    func reply(to messages: [ConversationMessage]) async throws -> String
+    func reply(to messages: [ConversationMessage]) async throws -> ConversationMessage
 }
 
 @MainActor
@@ -11,19 +11,19 @@ final class BobServiceRouter: BobServiceProtocol {
     private let client: BobCoreClient
     private let mock = MockBobService()
     private var conversationId = UUID().uuidString
-    private var conversationWorkspace: String?
+    private var conversationSession: UUID?
 
     init(configuration: BobCoreConfiguration) {
         self.configuration = configuration
         self.client = BobCoreClient(configuration: configuration)
     }
 
-    func reply(to messages: [ConversationMessage]) async throws -> String {
+    func reply(to messages: [ConversationMessage]) async throws -> ConversationMessage {
         if configuration.isConfigured {
-            let workspace = configuration.baseURLString + "/" + configuration.projectKey
-            if conversationWorkspace != workspace {
+            let session = configuration.connection.sessionID
+            if conversationSession != session {
                 conversationId = UUID().uuidString
-                conversationWorkspace = workspace
+                conversationSession = session
             }
             return try await client.reply(
                 messages: messages,
@@ -36,10 +36,14 @@ final class BobServiceRouter: BobServiceProtocol {
 }
 
 struct MockBobService: BobServiceProtocol {
-    func reply(to messages: [ConversationMessage]) async throws -> String {
+    func reply(to messages: [ConversationMessage]) async throws -> ConversationMessage {
         try await Task.sleep(nanoseconds: 450_000_000)
 
         let input = messages.last(where: { $0.role == .user })?.text ?? ""
+        return ConversationMessage(role: .assistant, text: response(to: input))
+    }
+
+    private func response(to input: String) -> String {
         let normalized = input.lowercased()
 
         if normalized.contains("hello")

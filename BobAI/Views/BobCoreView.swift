@@ -2,15 +2,19 @@ import SwiftUI
 
 enum BobCoreState: Equatable {
     case idle
+    case preparing
     case listening
+    case finishing
     case thinking
     case speaking
     case complete
 
     var label: String {
         switch self {
-        case .idle: return "Ready"
+        case .idle: return "Voice input"
+        case .preparing: return "Starting"
         case .listening: return "Listening"
+        case .finishing: return "Finishing"
         case .thinking: return "Thinking"
         case .speaking: return "Speaking"
         case .complete: return "Done"
@@ -20,10 +24,12 @@ enum BobCoreState: Equatable {
     var subtitle: String {
         switch self {
         case .idle: return "Tap the Core and talk to Bob"
+        case .preparing: return "Preparing your microphone…"
         case .listening:
-            return "Speak naturally — I’ll send after a short pause"
+            return "Speak now. Pause or tap the Core to finish."
+        case .finishing: return "Checking the last words…"
         case .thinking: return "Working on it…"
-        case .speaking: return "Bob is speaking"
+        case .speaking: return "Tap the Core to interrupt and ask a follow-up"
         case .complete: return "Done"
         }
     }
@@ -33,6 +39,8 @@ struct BobCoreView: View {
     let state: BobCoreState
     let transcript: String
     let isEnabled: Bool
+    let compact: Bool
+    let canFollowUp: Bool
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -47,16 +55,21 @@ struct BobCoreView: View {
         state: BobCoreState,
         transcript: String,
         isEnabled: Bool = true,
+        compact: Bool = false,
+        canFollowUp: Bool = false,
         action: @escaping () -> Void
     ) {
         self.state = state
         self.transcript = transcript
         self.isEnabled = isEnabled
+        self.compact = compact
+        self.canFollowUp = canFollowUp
         self.action = action
     }
 
     var body: some View {
-        VStack(spacing: 18) {
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 18))
+        layout {
             Button(action: action) {
                 ZStack {
                     glow
@@ -66,6 +79,8 @@ struct BobCoreView: View {
                     stateGlyph
                 }
                 .frame(width: 190, height: 190)
+                .scaleEffect(compact ? 0.44 : 1)
+                .frame(width: compact ? 84 : 190, height: compact ? 84 : 190)
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -74,18 +89,34 @@ struct BobCoreView: View {
             .accessibilityLabel(accessibilityLabel)
             .accessibilityHint(accessibilityHint)
 
-            VStack(spacing: 6) {
-                Text(state.label.uppercased())
-                    .font(.caption.weight(.bold))
-                    .tracking(2.2)
-                    .foregroundStyle(cyan)
+            if compact {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(actionLabel).font(.subheadline.weight(.semibold)).foregroundStyle(cyan)
+                    if !transcript.isEmpty {
+                        Text(verbatim: transcript)
+                            .font(.subheadline)
+                            .lineLimit(3)
+                            .truncationMode(.head)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityHidden(transcript.isEmpty)
+            } else {
+                VStack(spacing: 6) {
+                    Text(state == .listening ? "LISTENING · PAUSE OR TAP TO FINISH" : state.label.uppercased())
+                        .font(.caption.weight(.bold))
+                        .tracking(2.2)
+                        .foregroundStyle(cyan)
+                        .multilineTextAlignment(.center)
 
-                Text(displayText)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(3)
-                    .frame(maxWidth: 320)
+                    Text(displayText)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .truncationMode(.head)
+                        .frame(maxWidth: 320)
+                }
             }
         }
         .onAppear {
@@ -236,8 +267,17 @@ struct BobCoreView: View {
         }
     }
 
+    private var actionLabel: String {
+        switch state {
+        case .idle, .complete: return canFollowUp ? "Tap B to ask a follow-up" : "Tap B to talk"
+        case .speaking: return "Tap B to interrupt and ask"
+        case .listening: return "Pause or tap B to send"
+        case .preparing, .finishing, .thinking: return state.subtitle
+        }
+    }
+
     private var displayText: String {
-        if state == .listening, !transcript.isEmpty {
+        if (state == .listening || state == .finishing), !transcript.isEmpty {
             return transcript
         }
         return state.subtitle
@@ -246,7 +286,9 @@ struct BobCoreView: View {
     private var accessibilityLabel: String {
         switch state {
         case .idle:
-            return "Bob is ready"
+            return "Voice input"
+        case .preparing, .finishing:
+            return state.subtitle
         case .listening:
             return "Bob is listening"
         case .thinking:
@@ -260,14 +302,14 @@ struct BobCoreView: View {
 
     private var accessibilityHint: String {
         guard isEnabled else {
-            return "Wait until Bob finishes thinking."
+            return state.subtitle
         }
 
         switch state {
         case .listening:
-            return "Speak naturally. Bob sends after a short pause, or tap now to send immediately."
-        case .thinking:
-            return "Bob Core is temporarily unavailable."
+            return "Pause or tap to finish and send. Cancel voice input to discard."
+        case .speaking:
+            return "Tap to interrupt and ask a follow-up."
         default:
             return "Tap to talk to Bob."
         }
@@ -277,7 +319,7 @@ struct BobCoreView: View {
         switch state {
         case .idle: return 0.28
         case .listening: return 0.58
-        case .thinking: return 0.45
+        case .preparing, .finishing, .thinking: return 0.45
         case .speaking: return 0.62
         case .complete: return 0.72
         }
@@ -287,7 +329,7 @@ struct BobCoreView: View {
         switch state {
         case .idle: return 1.03
         case .listening: return 1.14
-        case .thinking: return 1.08
+        case .preparing, .finishing, .thinking: return 1.08
         case .speaking: return 1.16
         case .complete: return 1.10
         }
@@ -297,7 +339,7 @@ struct BobCoreView: View {
         switch state {
         case .idle: return 1.02
         case .listening: return 1.08
-        case .thinking: return 1.04
+        case .preparing, .finishing, .thinking: return 1.04
         case .speaking: return 1.10
         case .complete: return 1.06
         }
@@ -307,7 +349,7 @@ struct BobCoreView: View {
         switch state {
         case .idle: return 2.4
         case .listening: return 0.85
-        case .thinking: return 1.3
+        case .preparing, .finishing, .thinking: return 1.3
         case .speaking: return 0.65
         case .complete: return 0.5
         }

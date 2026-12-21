@@ -5,6 +5,9 @@ on:
     paths:
       - "BobAI/**"
       - "project.yml"
+      - "project.validation.yml"
+      - "Tests/**"
+      - "scripts/test_*.sh"
       - "scripts/generate_release_assets.py"
       - "scripts/validate_release_assets.py"
       - "scripts/test_validate_release_assets.py"
@@ -19,6 +22,9 @@ on:
     paths:
       - "BobAI/**"
       - "project.yml"
+      - "project.validation.yml"
+      - "Tests/**"
+      - "scripts/test_*.sh"
       - "scripts/generate_release_assets.py"
       - "scripts/validate_release_assets.py"
       - "scripts/test_validate_release_assets.py"
@@ -55,6 +61,12 @@ jobs:
 
       - name: Validate release assets
         run: python3 scripts/validate_release_assets.py
+
+      - name: Check answer evidence, formatting and voice logic offline
+        run: |
+          sh scripts/test_reply_context.sh
+          sh scripts/test_reply_presentation.sh
+          sh scripts/test_voice_conversation.sh
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -96,6 +108,11 @@ jobs:
           )
           for devices in data["devices"].values():
               for device in devices:
+                  if device.get("isAvailable") and device.get("deviceTypeIdentifier", "").endswith(".iPhone-17-Pro"):
+                      print(device["udid"])
+                      raise SystemExit(0)
+          for devices in data["devices"].values():
+              for device in devices:
                   if device.get("isAvailable") and device["name"].startswith("iPhone"):
                       print(device["udid"])
                       raise SystemExit(0)
@@ -107,9 +124,17 @@ jobs:
           echo "SIMULATOR_DEVICE=$DEVICE" >> "$GITHUB_ENV"
           xcrun simctl boot "$DEVICE" 2>/dev/null || true
           xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl listapps "$DEVICE" >/dev/null
 
           APP="$RUNNER_TEMP/BobAIDerivedData/Build/Products/Debug-iphonesimulator/BobAI.app"
           xcrun simctl install "$DEVICE" "$APP"
+          INSTALLED=$(xcrun simctl get_app_container "$DEVICE" com.boisey9.BobAI app)
+          for file in BobAI Info.plist Assets.car; do
+            cmp "$APP/$file" "$INSTALLED/$file"
+          done
+          if test -f "$APP/BobAI.debug.dylib"; then
+            cmp "$APP/BobAI.debug.dylib" "$INSTALLED/BobAI.debug.dylib"
+          fi
 
           LAUNCH_RESULT=$(xcrun simctl launch \
             --terminate-running-process \
@@ -125,11 +150,17 @@ jobs:
           # successful termination confirms it survived the launch smoke test.
           xcrun simctl terminate "$DEVICE" com.boisey9.BobAI
 
-      - name: Upload simulator screenshot
+      - name: Test Demo Home and the offline two-turn conversation separately
+        run: sh scripts/test_simulator.sh "$SIMULATOR_DEVICE" "$RUNNER_TEMP/voice-review"
+
+      - name: Upload simulator screenshot and test summary
         uses: actions/upload-artifact@v4
         with:
           name: bobai-simulator-smoke
-          path: ${{ runner.temp }}/bobai-home.png
+          path: |
+            ${{ runner.temp }}/bobai-home.png
+            ${{ runner.temp }}/voice-review/summary.json
+            ${{ runner.temp }}/voice-review/tests.json
           if-no-files-found: error
           retention-days: 14
 

@@ -34,6 +34,15 @@ final class BobCoreConfiguration: ObservableObject {
     @Published private(set) var projectKey: String
     @Published private(set) var baseURLString: String
     @Published private(set) var hasDeviceToken: Bool
+    @Published var connection = WorkspaceConnection()
+
+    var workspaceTitle: String {
+        switch projectKey {
+        case "personal": return "Personal"
+        case "bobai": return "BobAI"
+        default: return projectKey
+        }
+    }
 
     private let defaults: UserDefaults
     private let baseURLKey = "bobCore.baseURL"
@@ -82,6 +91,8 @@ final class BobCoreConfiguration: ObservableObject {
             throw ConfigurationError.invalidWorkspace
         }
         let normalizedURL = try normalizedBaseURL(from: baseURL)
+        let normalizedString = normalizedURL.absoluteString
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let trimmedToken = deviceToken.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
@@ -91,6 +102,8 @@ final class BobCoreConfiguration: ObservableObject {
                 throw ConfigurationError.tokenTooShort
             }
 
+            // Even a new token for the same server must invalidate earlier results.
+            connection = WorkspaceConnection()
             try KeychainStore.save(
                 trimmedToken,
                 service: keychainService,
@@ -98,10 +111,9 @@ final class BobCoreConfiguration: ObservableObject {
             )
         } else if !hasDeviceToken {
             throw ConfigurationError.missingDeviceToken
+        } else if normalizedString != baseURLString || workspace != self.projectKey {
+            connection = WorkspaceConnection()
         }
-
-        let normalizedString = normalizedURL.absoluteString
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
 
         defaults.set(normalizedString, forKey: baseURLKey)
         baseURLString = normalizedString
@@ -115,6 +127,7 @@ final class BobCoreConfiguration: ObservableObject {
             service: keychainService,
             account: keychainAccount
         )
+        connection = WorkspaceConnection()
         defaults.removeObject(forKey: baseURLKey)
         baseURLString = ""
         hasDeviceToken = false
