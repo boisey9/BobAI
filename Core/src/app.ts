@@ -877,9 +877,14 @@ export function createApp({
           context.req.raw.signal,
           AbortSignal.timeout(35_000),
         ]);
+        // Only gateway-bound BobAI chat opts in. Legacy device requests also
+        // default to "bobai" in the context package, without an interface binding.
+        const spokenReply = interfaceId && boundProject && surface === "bobai" &&
+          context.req.header(BOB_INTERFACE_SCOPES_HEADER)?.split(",").includes("chat:use");
         const generated = sharedContext
           ? await aiProvider.generate(parsed.data.messages, {
               sharedContext,
+              ...(spokenReply ? { replyStyle: "spoken" } : {}),
               signal,
             })
           : memoryContext

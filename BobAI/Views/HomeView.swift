@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct HomeView: View {
@@ -35,22 +36,47 @@ struct HomeView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 8)
 
-                if !configuration.isConfigured {
-                    demoBanner
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 6)
-                }
-
-                BobCoreView(
-                    state: coreState,
-                    transcript: viewModel.speech.transcript,
-                    isEnabled: !viewModel.isThinking
-                ) {
+                WorkspaceStatusView(configuration: configuration, openSettings: {
+                    viewModel.cancelVoice()
                     isComposerFocused = false
-                    Task { await viewModel.toggleListening() }
+                    isShowingCoreSettings = true
+                })
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.cyan.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+                .padding(.horizontal, 20)
+
+                if isComposerFocused {
+                    Button(action: toggleVoice) {
+                        Label("Voice input", systemImage: "mic")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minHeight: 44)
+                    }
+                    .disabled(voiceButtonDisabled)
+                } else if !viewModel.messages.isEmpty {
+                    HStack(spacing: 4) {
+                        BobCoreView(
+                            state: coreState,
+                            transcript: viewModel.transcript,
+                            isEnabled: !voiceButtonDisabled,
+                            compact: true,
+                            canFollowUp: viewModel.messages.last.map { $0.role == .assistant && $0.fitsInChat } ?? false,
+                            action: toggleVoice
+                        )
+                        stopControl
+                    }
+                    .padding(.horizontal, 14)
+                } else {
+                    BobCoreView(
+                        state: coreState,
+                        transcript: viewModel.transcript,
+                        isEnabled: !voiceButtonDisabled,
+                        action: toggleVoice
+                    )
+                    .padding(.top, 4)
+                    .padding(.bottom, 8)
+                    stopControl
                 }
-                .padding(.top, 4)
-                .padding(.bottom, 8)
 
                 conversation
 
@@ -59,26 +85,22 @@ struct HomeView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .modifier(VoiceLifecycle(model: viewModel))
         .onAppear {
             #if DEBUG
             print("[BobAI] HomeView appeared")
             #endif
         }
-        .onChange(of: configuration.projectKey) { _, workspace in
-            viewModel.resetForWorkspace(workspace)
-        }
-        .onChange(of: configuration.baseURLString) { _, _ in
-            viewModel.resetForWorkspace(configuration.projectKey)
+        .onChange(of: configuration.connection.sessionID) { _, _ in
+            viewModel.resetForWorkspace()
         }
         .onChange(of: viewModel.isThinking) { _, isThinking in
             if isThinking {
                 isComposerFocused = false
             }
         }
-        .onChange(of: viewModel.speech.isListening) { _, isListening in
-            if isListening {
-                isComposerFocused = false
-            }
+        .onChange(of: isComposerFocused) { _, focused in
+            if focused { viewModel.beginTyping() }
         }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
@@ -109,9 +131,36 @@ struct HomeView: View {
         }
     }
 
+    @ViewBuilder
+    private var stopControl: some View {
+        if viewModel.voicePhase != .idle || viewModel.isSpeaking {
+            Button(action: viewModel.cancelVoice) {
+                Label(viewModel.isSpeaking ? "Stop" : "Cancel", systemImage: "stop.circle")
+                    .font(.footnote.weight(.semibold))
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel(viewModel.isSpeaking ? "Stop speaking" : "Cancel voice input")
+            .tint(.cyan)
+        }
+    }
+
+    private var voiceButtonDisabled: Bool {
+        viewModel.isThinking || viewModel.voicePhase == .preparing || viewModel.voicePhase == .finishing
+    }
+
+    private func toggleVoice() {
+        isComposerFocused = false
+        Task { await viewModel.toggleListening() }
+    }
+
     private var coreState: BobCoreState {
         if viewModel.isThinking { return .thinking }
-        if viewModel.speech.isListening { return .listening }
+        switch viewModel.voicePhase {
+        case .preparing: return .preparing
+        case .listening: return .listening
+        case .finishing: return .finishing
+        case .idle: break
+        }
         if viewModel.isSpeaking { return .speaking }
         if viewModel.isComplete { return .complete }
         return .idle
@@ -139,26 +188,16 @@ struct HomeView: View {
                     .foregroundStyle(.cyan)
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text("BOB")
-                    .font(.headline.weight(.bold))
-                    .tracking(1.4)
-                Text("Personal AI")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            Text("BOB")
+                .font(.headline.weight(.bold))
+                .tracking(1.4)
 
             Spacer()
 
-            StatusPill(
-                speech: viewModel.speech,
-                isThinking: viewModel.isThinking,
-                isSpeaking: viewModel.isSpeaking,
-                isComplete: viewModel.isComplete,
-                isCoreConfigured: configuration.isConfigured
-            )
+            StatusPill(state: coreState, voiceDenied: viewModel.voiceDenied)
 
             Button {
+                viewModel.cancelVoice()
                 isComposerFocused = false
                 isShowingControlCenter = true
             } label: {
@@ -173,6 +212,7 @@ struct HomeView: View {
             .accessibilityLabel("Bob Control Center")
 
             Button {
+                viewModel.cancelVoice()
                 isComposerFocused = false
                 isShowingCoreSettings = true
             } label: {
@@ -188,50 +228,15 @@ struct HomeView: View {
         }
     }
 
-    private var demoBanner: some View {
-        Button {
-            isComposerFocused = false
-            isShowingCoreSettings = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "link.badge.plus")
-                Text("Demo mode — tap to connect Bob Core")
-                    .font(.footnote.weight(.semibold))
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-            }
-            .foregroundStyle(.cyan)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.cyan.opacity(0.09))
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
     private var conversation: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 12) {
                     ForEach(viewModel.messages) { message in
-                        MessageBubble(message: message)
+                        MessageBubble(message: message, onOpenSources: viewModel.cancelVoice)
                             .id(message.id)
                     }
 
-                    if viewModel.isThinking {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                                .tint(.cyan)
-                            Text("Bob is thinking…")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 4)
-                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
@@ -242,12 +247,13 @@ struct HomeView: View {
                 isComposerFocused = false
             }
             .onChange(of: viewModel.messages.count) { _, _ in
-                guard let lastID = viewModel.messages.last?.id else {
+                guard let last = viewModel.messages.last else {
                     return
                 }
 
                 withAnimation {
-                    proxy.scrollTo(lastID, anchor: .bottom)
+                    // Read a long answer from the beginning, not the last line.
+                    proxy.scrollTo(last.id, anchor: last.role == .assistant ? .top : .bottom)
                 }
             }
         }
@@ -316,28 +322,21 @@ struct HomeView: View {
 }
 
 private struct StatusPill: View {
-    @ObservedObject var speech: SpeechRecognizer
-    let isThinking: Bool
-    let isSpeaking: Bool
-    let isComplete: Bool
-    let isCoreConfigured: Bool
+    let state: BobCoreState
+    let voiceDenied: Bool
 
     private var label: String {
-        if isThinking { return "Thinking" }
-        if speech.isListening { return "Listening" }
-        if isSpeaking { return "Speaking" }
-        if isComplete { return "Done" }
-        if speech.permissionState == .denied { return "Text only" }
-        return isCoreConfigured ? "Core" : "Demo"
+        state == .idle ? (voiceDenied ? "Text only" : "Idle") : state.label
     }
 
     private var indicatorColor: Color {
-        if isThinking { return .orange }
-        if speech.isListening { return .cyan }
-        if isSpeaking { return .blue }
-        if isComplete { return .green }
-        if speech.permissionState == .denied { return .yellow }
-        return isCoreConfigured ? .green : .cyan
+        switch state {
+        case .idle: return voiceDenied ? .yellow : .secondary
+        case .preparing, .finishing, .thinking: return .orange
+        case .listening: return .cyan
+        case .speaking: return .blue
+        case .complete: return .green
+        }
     }
 
     var body: some View {
@@ -353,6 +352,46 @@ private struct StatusPill: View {
         .background(Capsule().fill(Color.white.opacity(0.08)))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Bob status: \(label)")
+    }
+}
+
+private struct VoiceLifecycle: ViewModifier {
+    let model: ConversationViewModel
+    @Environment(\.scenePhase) private var scene
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { model.setBackgrounded(scene != .active) }
+            .onDisappear { model.setBackgrounded(true) }
+            .onChange(of: scene) { _, phase in
+                if phase == .inactive {
+                    model.setInactive()
+                } else {
+                    model.setBackgrounded(phase != .active)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification)) { _ in
+                model.handleAudioInterruption()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in
+                model.handleAudioInterruption()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+                if let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                   AVAudioSession.InterruptionType(rawValue: raw) == .began {
+                    model.handleAudioInterruption()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+                .receive(on: RunLoop.main)) { note in
+                guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+                switch reason {
+                case .oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory:
+                    model.handleAudioInterruption()
+                default: break // Includes our own recording and playback category changes.
+                }
+            }
     }
 }
 

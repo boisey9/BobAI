@@ -15,10 +15,11 @@ const config = JSON.parse(
 };
 
 describe("Vercel project configuration", () => {
-  it("keeps main and the UI and Workbench publication branches disabled in both deployables", () => {
+  it("holds main and the controlled release branches in both deployables", () => {
     const web = JSON.parse(readFileSync(new URL("../../Web/vercel.json", import.meta.url), "utf8"));
     for (const project of [config, web]) {
       expect(project.git?.deploymentEnabled?.main).toBe(false);
+      expect(project.git?.deploymentEnabled?.["codex/phase-1-3-9-voice-validation"]).toBe(false);
       expect(project.git?.deploymentEnabled?.["codex/control-center-ui-integration"]).toBe(false);
       expect(project.git?.deploymentEnabled?.["codex/workbench-s4"]).toBe(false);
       expect(project.git?.deploymentEnabled?.["codex/workbench-owner-preview"]).toBe(false);

@@ -3,19 +3,13 @@ import Foundation
 
 @MainActor
 final class SpeechSynthesizer: NSObject, AVSpeechSynthesizerDelegate {
-    private let synthesizer = AVSpeechSynthesizer()
-    private let audioSession = AVAudioSession.sharedInstance()
+    private var synthesizer: AVSpeechSynthesizer?
+    private var audioSession: AVAudioSession { .sharedInstance() }
     private var activeUtterance: AVSpeechUtterance?
 
     var onSpeakingChanged: ((Bool) -> Void)?
     var onSpeakingFinished: (() -> Void)?
     var onPlaybackError: ((String) -> Void)?
-
-    override init() {
-        super.init()
-        synthesizer.delegate = self
-        synthesizer.usesApplicationAudioSession = true
-    }
 
     func speak(_ text: String) {
         let spokenText = text.trimmingCharacters(
@@ -23,8 +17,9 @@ final class SpeechSynthesizer: NSObject, AVSpeechSynthesizerDelegate {
         )
         guard !spokenText.isEmpty else { return }
 
-        if synthesizer.isSpeaking || activeUtterance != nil {
-            _ = synthesizer.stopSpeaking(at: .immediate)
+        guard stop() else {
+            onPlaybackError?("Playback could not stop. The answer is available in the conversation.")
+            return
         }
 
         do {
@@ -57,21 +52,26 @@ final class SpeechSynthesizer: NSObject, AVSpeechSynthesizerDelegate {
             utterance.voice = voice
         }
 
+        let synthesizer = AVSpeechSynthesizer()
+        self.synthesizer = synthesizer
+        synthesizer.delegate = self
+        synthesizer.usesApplicationAudioSession = true
         activeUtterance = utterance
+        onSpeakingChanged?(true)
         synthesizer.speak(utterance)
     }
 
-    func stop() {
-        guard synthesizer.isSpeaking || activeUtterance != nil else {
-            return
-        }
-
-        let didStop = synthesizer.stopSpeaking(at: .immediate)
-        if !didStop {
-            activeUtterance = nil
-            onSpeakingChanged?(false)
-            deactivatePlaybackSession()
-        }
+    func stop() -> Bool {
+        guard let synthesizer else { return true }
+        // Retire this utterance before stopping. A delayed delegate callback
+        // must never deactivate the next recording on the shared session.
+        activeUtterance = nil
+        synthesizer.delegate = nil
+        let stopped = synthesizer.stopSpeaking(at: .immediate)
+        self.synthesizer = nil
+        onSpeakingChanged?(false)
+        deactivatePlaybackSession()
+        return stopped
     }
 
     nonisolated func speechSynthesizer(
@@ -96,6 +96,7 @@ final class SpeechSynthesizer: NSObject, AVSpeechSynthesizerDelegate {
             }
 
             self.activeUtterance = nil
+            self.synthesizer = nil
             self.onSpeakingChanged?(false)
             self.deactivatePlaybackSession()
             self.onSpeakingFinished?()
@@ -112,6 +113,7 @@ final class SpeechSynthesizer: NSObject, AVSpeechSynthesizerDelegate {
             }
 
             self.activeUtterance = nil
+            self.synthesizer = nil
             self.onSpeakingChanged?(false)
             self.deactivatePlaybackSession()
         }

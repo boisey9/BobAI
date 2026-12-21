@@ -1,0 +1,59 @@
+include:
+  - project.yml
+name: BobAIValidation
+targets:
+  BobAIHomeChecks:
+    platform: iOS
+    type: bundle.ui-testing
+    sources: [Tests/Simulator/Home]
+    dependencies:
+      - target: BobAI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.boisey9.BobAI.HomeChecks
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: BobAI
+  VoiceReview:
+    type: application
+    platform: iOS
+    sources:
+      - Tests/Simulator/Fixture
+      - BobAI/Models
+      - BobAI/ViewModels
+      - BobAI/Views/HomeView.swift
+      - BobAI/Views/BobCoreView.swift
+      - BobAI/Views/MessageBubble.swift
+      - BobAI/Views/ReplySources.swift
+      - BobAI/Views/WorkspaceStatusView.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.boisey9.BobAI.Local139Fixture
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+  VoiceReviewChecks:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Tests/Simulator/Conversation]
+    dependencies:
+      - target: VoiceReview
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.boisey9.BobAI.Local139Checks
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: VoiceReview
+schemes:
+  BobAIChecks:
+    build:
+      targets:
+        BobAI: all
+        BobAIHomeChecks: [test]
+        VoiceReview: all
+        VoiceReviewChecks: [test]
+    test:
+      config: Debug
+      targets:
+        - BobAIHomeChecks
+        - VoiceReviewChecks

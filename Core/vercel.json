@@ -3,6 +3,7 @@
   "git": {
     "deploymentEnabled": {
       "main": false,
+      "codex/phase-1-3-9-voice-validation": false,
       "codex/bob-personal-phase-1-1": false,
       "codex/integrate-backup-coverage": false,
       "codex/daily-continuity": false,

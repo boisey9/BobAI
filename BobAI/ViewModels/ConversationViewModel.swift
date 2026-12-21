@@ -2,181 +2,275 @@ import Foundation
 
 @MainActor
 final class ConversationViewModel: ObservableObject {
+    enum VoicePhase { case idle, preparing, listening, finishing }
+
     @Published private(set) var messages: [ConversationMessage] = []
     @Published var draft = ""
     @Published private(set) var isThinking = false
     @Published private(set) var isSpeaking = false
     @Published private(set) var isComplete = false
     @Published var errorMessage: String?
+    @Published private(set) var voicePhase: VoicePhase = .idle
+    @Published private(set) var transcript = ""
+    @Published private(set) var voiceDenied = false
 
     let speech = SpeechRecognizer()
-
-    private var workspaceGeneration = 0
+    private var conversationSession: UUID
+    private let configuration: BobCoreConfiguration
     private let bobService: BobServiceProtocol
     private let speechSynthesizer = SpeechSynthesizer()
     private var completionTask: Task<Void, Never>?
-    private var voiceAutoSendTask: Task<Void, Never>?
-    private let voiceSilenceDelayNanoseconds: UInt64 = 1_600_000_000
+    private var voiceTimer: Task<Void, Never>?
+    private var turn: UUID?
+    private var playbackGeneration = UUID()
+    private var backgrounded = false
+    private var started: TimeInterval = 0
+    private var lastChange: TimeInterval = 0
+    private var stopped: TimeInterval = 0
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     init(configuration: BobCoreConfiguration) {
-        self.bobService = BobServiceRouter(configuration: configuration)
-        messages = [ConversationMessage(
-            role: .assistant,
-            text: configuration.isConfigured
-                ? "Tap the Core to talk, or type below. Bob will check your selected workspace when you send."
-                : "This is a demo. Connect Bob Core in Settings to use your saved context."
-        )]
-
-        speech.onTranscriptChanged = { [weak self] transcript in
-            self?.scheduleVoiceAutoSend(for: transcript)
-        }
+        self.configuration = configuration
+        conversationSession = configuration.connection.sessionID
+        bobService = BobServiceRouter(configuration: configuration)
 
         speechSynthesizer.onSpeakingChanged = { [weak self] isSpeaking in
             self?.isSpeaking = isSpeaking
-            if isSpeaking {
-                self?.resetCompletion()
-            }
+            if isSpeaking { self?.resetCompletion() }
         }
-
         speechSynthesizer.onSpeakingFinished = { [weak self] in
             self?.showCompletionBriefly()
         }
-
         speechSynthesizer.onPlaybackError = { [weak self] message in
             self?.errorMessage = message
         }
     }
 
-    func resetForWorkspace(_ workspace: String) {
-        workspaceGeneration += 1
-        cancelVoiceAutoSend()
-        resetCompletion()
-        if speech.isListening { _ = speech.stopListening() }
-        speech.clearTranscript()
-        speechSynthesizer.stop()
+    func resetForWorkspace() {
+        conversationSession = configuration.connection.sessionID
+        cancelVoice()
         draft = ""
         errorMessage = nil
         isThinking = false
-        messages = [ConversationMessage(role: .assistant, text: "Selected \(workspace). Send a message to check access and load its context.")]
+        messages.removeAll()
     }
 
     func toggleListening() async {
-        guard !isThinking else { return }
-        resetCompletion()
+        guard !backgrounded, !isThinking, conversationSession == configuration.connection.sessionID else { return }
+        switch voicePhase {
+        case .preparing, .finishing: return
+        case .listening:
+            finishCapture()
+            return
+        case .idle: break
+        }
 
-        if speech.isListening {
-            cancelVoiceAutoSend()
-            let captured = speech.stopListening()
-            await send(input: captured)
+        // Stop even a queued utterance whose start callback has not arrived.
+        guard relinquishAudio() else {
+            errorMessage = "Playback did not stop cleanly. Tap the Core to try again."
             return
         }
-
-        if isSpeaking {
-            speechSynthesizer.stop()
-        }
-
-        if speech.permissionState != .authorized {
-            await speech.requestPermissions()
-        }
-
-        guard speech.permissionState == .authorized else {
-            errorMessage = speech.errorMessage
-            return
-        }
-
-        cancelVoiceAutoSend()
-        speech.clearTranscript()
+        let id = UUID()
+        turn = id
+        voicePhase = .preparing
         errorMessage = nil
+        let allowed = await speech.requestPermissions()
+        guard turn == id else { return }
+        guard current(id), !isThinking, !Task.isCancelled else {
+            clearCapture()
+            return
+        }
+        voiceDenied = !allowed
+        guard allowed else {
+            failCapture("Allow Microphone and Speech Recognition for BobAI in Settings, or type your question.")
+            return
+        }
 
         do {
-            try speech.startListening()
+            try speech.startListening(
+                onResult: { [weak self] text, final in
+                    self?.receive(text, final: final, for: id)
+                },
+                onError: { [weak self] message in
+                    guard let self, self.current(id) else { return }
+                    self.failCapture(message)
+                }
+            )
         } catch {
-            errorMessage = error.localizedDescription
+            failCapture(error.localizedDescription)
+            return
         }
+
+        guard current(id) else { return }
+        started = now
+        lastChange = started
+        voicePhase = .listening
+        voiceTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                guard let self, self.current(id) else { return }
+                self.pollVoice(at: self.now)
+            }
+        }
+    }
+
+    private func current(_ id: UUID) -> Bool {
+        turn == id && !backgrounded && configuration.connection.sessionID == conversationSession
+    }
+
+    func pollVoice(at time: TimeInterval) {
+        guard let turn, current(turn) else { return }
+        switch voicePhase {
+        case .listening:
+            if transcript.isEmpty && time - started >= 12 {
+                failCapture("I couldn’t hear a question. Check the microphone and tap the Core to retry.")
+            } else if time - started >= 55 {
+                failCapture("The recording reached its time limit.")
+            } else if !transcript.isEmpty, time - lastChange >= VoicePauseMeter.pause, speech.hasPause(at: time) {
+                finishCapture()
+            }
+        case .finishing:
+            if time - stopped >= 2 { failCapture("Speech recognition did not finish in time.") }
+        case .preparing, .idle: break
+        }
+    }
+
+    private func finishCapture() {
+        guard voicePhase == .listening else { return }
+        voicePhase = .finishing
+        stopped = now
+        speech.finishListening()
+    }
+
+    private func receive(_ text: String, final: Bool, for id: UUID) {
+        guard current(id), voicePhase == .listening || voicePhase == .finishing else { return }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned != transcript, !cleaned.isEmpty {
+            transcript = cleaned
+            lastChange = now
+        }
+        guard final else { return }
+        guard voicePhase == .finishing, !cleaned.isEmpty else {
+            failCapture("Recognition ended before Bob could confirm the question.")
+            return
+        }
+
+        // Invalidate the recognition callbacks now, keeping the turn cancellable until send.
+        let pending = UUID()
+        turn = pending
+        voiceTimer?.cancel()
+        speech.cancel()
+        Task { @MainActor [weak self] in
+            guard let self, self.current(pending), self.voicePhase == .finishing else { return }
+            self.clearCapture()
+            await self.send(input: cleaned, typed: false)
+        }
+    }
+
+    private func clearCapture() {
+        turn = nil
+        voiceTimer?.cancel()
+        voiceTimer = nil
+        speech.cancel()
+        transcript = ""
+        voicePhase = .idle
+    }
+
+    private func failCapture(_ message: String) {
+        let partial = transcript
+        clearCapture()
+        if !partial.isEmpty && draft.isEmpty {
+            draft = partial
+            errorMessage = message + " Nothing was sent. Review the text below before sending."
+        } else {
+            errorMessage = message + " Nothing was sent."
+        }
+    }
+
+    func cancelVoice() {
+        _ = relinquishAudio()
+    }
+
+    private func relinquishAudio() -> Bool {
+        clearCapture()
+        playbackGeneration = UUID()
+        resetCompletion()
+        return speechSynthesizer.stop()
+    }
+
+    func handleAudioInterruption() {
+        if voicePhase != .idle { failCapture("Voice input was interrupted.") }
+        cancelVoice()
+    }
+
+    func setBackgrounded(_ value: Bool) {
+        backgrounded = value
+        if value { handleAudioInterruption() }
+    }
+
+    func setInactive() {
+        // Permission prompts can briefly cover Home. Never start capture while covered.
+        backgrounded = true
+        if voicePhase != .preparing { handleAudioInterruption() }
     }
 
     func sendDraft() async {
-        await send(input: draft)
+        await send(input: draft, typed: true)
     }
 
-    private func send(input rawInput: String) async {
-        let input = rawInput.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !input.isEmpty, !isThinking else { return }
+    // A tap on the keyboard is also an interruption. Silence a reply that's
+    // still in flight, but never erase a typed draft or start the microphone.
+    func beginTyping() {
+        if isThinking || isSpeaking || voicePhase != .idle || isComplete {
+            cancelVoice()
+        }
+    }
 
-        cancelVoiceAutoSend()
-        resetCompletion()
+    // The API accepts 20 messages. Include only whole, answered exchanges
+    // preceding this question. Never resubmit a previous failed question.
+    private func history(endingWith question: ConversationMessage) -> [ConversationMessage] {
+        var reversed = [question]
+        for index in messages.indices.reversed() where messages[index].role == .assistant && index > 0 {
+            guard messages[index - 1].role == .user else { continue }
+            // Never skip the last topic and reconnect a pronoun to an older one.
+            guard messages[index].fitsInChat && messages[index - 1].fitsInChat else { break }
+            reversed.append(messages[index])
+            reversed.append(messages[index - 1])
+            if reversed.count == 19 { break }
+        }
+        return reversed.reversed()
+    }
 
-        if speech.isListening {
-            _ = speech.stopListening()
+    private func send(input rawInput: String, typed: Bool) async {
+        let input = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let session = conversationSession
+        guard !backgrounded, !input.isEmpty, !isThinking, session == configuration.connection.sessionID else { return }
+        guard input.utf16.count <= ConversationMessage.chatLimit else {
+            if !typed && draft.isEmpty { draft = input }
+            errorMessage = "That question is too long. Please shorten it or ask in parts. Nothing was sent."
+            return
         }
 
-        if isSpeaking {
-            speechSynthesizer.stop()
-        }
-
-        draft = ""
-        speech.clearTranscript()
+        cancelVoice()
+        let playback = playbackGeneration
+        if typed { draft = "" }
         errorMessage = nil
-        messages.append(ConversationMessage(role: .user, text: input))
-        let generation = workspaceGeneration
+        let question = ConversationMessage(role: .user, text: input)
+        let request = history(endingWith: question)
+        messages.append(question)
         isThinking = true
-
         defer {
-            if generation == workspaceGeneration { isThinking = false }
+            if session == conversationSession { isThinking = false }
         }
-
         do {
-            let reply = try await bobService.reply(to: messages)
-            guard generation == workspaceGeneration else { return }
-            messages.append(
-                ConversationMessage(role: .assistant, text: reply)
-            )
-            speechSynthesizer.speak(reply)
+            let reply = try await bobService.reply(to: request)
+            guard session == configuration.connection.sessionID else { return }
+            messages.append(reply)
+            guard !backgrounded, playback == playbackGeneration else { return }
+            speechSynthesizer.speak(reply.presentedText)
         } catch {
-            if generation == workspaceGeneration { errorMessage = error.localizedDescription }
+            if session == configuration.connection.sessionID { errorMessage = error.localizedDescription }
         }
-    }
-
-    private func scheduleVoiceAutoSend(for transcript: String) {
-        cancelVoiceAutoSend()
-
-        let candidate = transcript.trimmingCharacters(
-            in: .whitespacesAndNewlines
-        )
-        guard !candidate.isEmpty, speech.isListening else { return }
-
-        voiceAutoSendTask = Task { [weak self] in
-            do {
-                try await Task.sleep(
-                    nanoseconds: self?.voiceSilenceDelayNanoseconds
-                        ?? 1_600_000_000
-                )
-            } catch {
-                return
-            }
-
-            guard let self,
-                  !Task.isCancelled,
-                  self.speech.isListening else {
-                return
-            }
-
-            let latest = self.speech.transcript.trimmingCharacters(
-                in: .whitespacesAndNewlines
-            )
-            guard latest == candidate else { return }
-
-            self.voiceAutoSendTask = nil
-            let captured = self.speech.stopListening()
-            await self.send(input: captured)
-        }
-    }
-
-    private func cancelVoiceAutoSend() {
-        voiceAutoSendTask?.cancel()
-        voiceAutoSendTask = nil
     }
 
     private func resetCompletion() {
@@ -188,7 +282,6 @@ final class ConversationViewModel: ObservableObject {
     private func showCompletionBriefly() {
         resetCompletion()
         isComplete = true
-
         completionTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 900_000_000)
             guard !Task.isCancelled else { return }

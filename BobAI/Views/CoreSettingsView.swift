@@ -15,7 +15,7 @@ struct CoreSettingsView: View {
         var color: Color {
             switch self {
             case .success:
-                return .green
+                return .secondary
             case .failure:
                 return .red
             }
@@ -40,6 +40,10 @@ struct CoreSettingsView: View {
     @State private var isTesting = false
     @State private var testResult: TestResult?
 
+    private var canSave: Bool {
+        !isTesting && !serverURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     init(configuration: BobCoreConfiguration) {
         self.configuration = configuration
         _serverURL = State(initialValue: configuration.baseURLString)
@@ -49,6 +53,13 @@ struct CoreSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Saved selection") {
+                    WorkspaceStatusView(configuration: configuration)
+                    if let host = URL(string: configuration.baseURLString)?.host {
+                        LabeledContent("Server", value: host)
+                    }
+                }
+
                 Section {
                     TextField(
                         "https://your-bob-core.vercel.app",
@@ -81,32 +92,21 @@ struct CoreSettingsView: View {
                 } header: {
                     Text("Conversation workspace")
                 } footer: {
-                    Text("Use personal for your own inbox, or a registered project key such as bobai. Switching clears this phone's conversation. Core verifies access.")
+                    Text("Use personal for your inbox or a project key such as bobai. Changing the workspace, server or token clears this conversation. Changes apply when you save.")
                 }
 
                 Section {
-                    Button {
-                        Task {
-                            await saveAndTest()
-                        }
-                    } label: {
-                        HStack {
-                            if isTesting {
-                                ProgressView()
-                            }
-                            Text(
-                                isTesting
-                                    ? "Testing server and live reply…"
-                                    : "Save & Test Live Reply"
-                            )
-                        }
+                    Button("Save & Check Workspace") {
+                        Task { await saveAndTest(liveReply: false) }
                     }
-                    .disabled(
-                        isTesting
-                            || serverURL.trimmingCharacters(
-                                in: .whitespacesAndNewlines
-                            ).isEmpty
-                    )
+                    .disabled(!canSave)
+
+                    Button("Save & Test Live Reply") {
+                        Task { await saveAndTest(liveReply: true) }
+                    }
+                    .disabled(!canSave)
+
+                    if isTesting { ProgressView("Checking saved settings…") }
 
                     if let testResult {
                         Label(
@@ -117,7 +117,7 @@ struct CoreSettingsView: View {
                     }
                 } footer: {
                     Text(
-                        "This checks authentication, provider access, and one real AI reply instead of testing server health alone."
+                        "Check Workspace verifies access without a chat message. BobCore may log the check. Test Live Reply sends one message to the AI. Settings stay saved if a test fails."
                     )
                 }
 
@@ -131,6 +131,7 @@ struct CoreSettingsView: View {
                                 try configuration.clear()
                                 serverURL = ""
                                 deviceToken = ""
+                                workspace = configuration.projectKey
                                 testResult = nil
                             } catch {
                                 testResult = .failure(
@@ -141,6 +142,10 @@ struct CoreSettingsView: View {
                     }
                 }
             }
+            .disabled(isTesting)
+            .onChange(of: workspace) { if !isTesting { testResult = nil } }
+            .onChange(of: serverURL) { if !isTesting { testResult = nil } }
+            .onChange(of: deviceToken) { if !isTesting { testResult = nil } }
             .navigationTitle("Bob Core")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -153,7 +158,8 @@ struct CoreSettingsView: View {
         }
     }
 
-    private func saveAndTest() async {
+    private func saveAndTest(liveReply: Bool) async {
+        guard canSave else { return }
         isTesting = true
         testResult = nil
 
@@ -168,31 +174,44 @@ struct CoreSettingsView: View {
                 projectKey: workspace
             )
             deviceToken = ""
-
-            let client = BobCoreClient(configuration: configuration)
-            let status = try await client.status()
-            let liveReply = try await client.probe()
-
-            let provider = status.provider?.uppercased() ?? "AI"
-            let memorySummary: String
-
-            if let memory = status.memory {
-                memorySummary = memory.enabled
-                    ? " Memory is on."
-                    : " Memory is off."
-            } else {
-                memorySummary = ""
-            }
-
-            let replySummary = liveReply
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .prefix(80)
-
-            testResult = .success(
-                "Connected to Bob Core \(status.version) using \(provider) / \(status.model).\(memorySummary) Live reply: \(replySummary)"
-            )
         } catch {
             testResult = .failure(error.localizedDescription)
+            return
+        }
+
+        let session = configuration.connection.sessionID
+        do {
+            let client = BobCoreClient(configuration: configuration)
+            guard liveReply else {
+                try await client.checkWorkspace()
+                let result = configuration.connection
+                guard session == result.sessionID, result.method == .workspace,
+                      let date = result.finishedAt else { return }
+                let outcome = result.state(configured: configuration.isConfigured)
+                guard outcome == .connected || outcome == .partial else { return }
+                let coverage = outcome == .partial ? " · Partial context" : ""
+                testResult = .success("Checked \(configuration.workspaceTitle) at \(date.formatted(date: .omitted, time: .standard))\(coverage). No chat sent.")
+                return
+            }
+
+            let answer = try await client.probe()
+            guard session == configuration.connection.sessionID else { return }
+            let time = Date().formatted(date: .omitted, time: .standard)
+            // Status access is independent of chat permission.
+            let status = try? await client.status()
+            guard session == configuration.connection.sessionID else { return }
+            var summary = "Test reply at \(time) · \(configuration.workspaceTitle)\n\(answer.prefix(80))"
+            if let status {
+                let provider = status.provider?.uppercased() ?? "AI"
+                summary += "\nBobCore \(status.version) · \(provider) / \(status.model)"
+                if let memory = status.memory {
+                    summary += memory.enabled ? " · Memory on" : " · Memory off"
+                }
+            }
+            testResult = .success(summary)
+        } catch {
+            guard session == configuration.connection.sessionID else { return }
+            testResult = .failure("Settings saved. \(error.localizedDescription)")
         }
     }
 }

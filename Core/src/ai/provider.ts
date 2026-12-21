@@ -9,6 +9,7 @@ export type AIProviderContext = {
   signal?: AbortSignal;
   memoryContext?: string;
   sharedContext?: import("../context/types.js").SharedContextPackage;
+  replyStyle?: "spoken";
 };
 
 export interface AIProvider {
