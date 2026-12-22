@@ -674,3 +674,35 @@
     justify-self: start;
   }
 }
+
+@media (max-width: 880px) {
+  .projectPicker > div > a { display: none; }
+  .projectPicker label { color: #a9bfd7; font-size: .75rem; }
+  .projectPicker button {
+    min-width: 70px;
+    font-size: .9rem;
+    background: #123354;
+    border-color: #2f648e;
+    color: #c9f3ff;
+  }
+  .projectPicker select { min-width: 0; }
+  .summaryGrid article > * { white-space: normal; overflow-wrap: anywhere; }
+  .summaryGrid span, .summaryGrid small, .securityList small,
+  .gateRow p, .gateRow b, .approvalForm label, .approvalTopline, .approvalForm button,
+  .credentialForm button, .credentialId, .provisioningCopy, .legacyNotice small,
+  .interfaceHeader small, .interfaceMeta, .scopeList span {
+    font-size: .8125rem;
+    line-height: 1.5;
+  }
+  .approvalCard > p, .approvalCard blockquote, .gateRow strong,
+  .securityList strong { font-size: .9rem; }
+  .approvalForm, .approvalForm label { grid-template-columns: minmax(0, 1fr); }
+  .approvalTopline, .credentialHeader, .interfaceMeta { flex-wrap: wrap; }
+  .gateRow { grid-template-columns: 12px minmax(0, 1fr); gap: 8px; align-items: baseline; }
+  .gateRow b { grid-column: 2; }
+  .twoColumnGrid, .approvalList, .securityList { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .approvalCard, .interfaceCard { padding: 13px; }
+  .approvalForm > div { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}

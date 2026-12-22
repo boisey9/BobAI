@@ -1,6 +1,8 @@
 # BobAI Implementation Index
 
-Last updated December 18, 2026. The dated sections below retain their original evidence.
+Last updated December 22, 2026. The dated sections below retain their original evidence.
+
+**[Control Center · Mobile dashboard](docs/changes/2026-12-21-control-center-mobile.md)** — Persistent phone shortcuts, a complete menu and earlier access to today’s work. All 15 local workflow checks passed. The private Safari review confirmed navigation, draft retention across rotation and temporary task reset on a physical iPhone. Production release remains separate.
 
 **[Phase 1.1 release checks and live synchronization](docs/changes/2026-12-18-phase-1-1-release.md)** — On PR 55 the installed ChatGPT connection created a BobAI task, Codex updated it by ID and version, and both connections and Workbench agreed. Exact retries returned the original receipts. The encrypted USB restore passed with the release-only Mac identity. [Draft PR 56](https://github.com/boisey9/BobAI/pull/56) binds owner actions to the reviewed content and repository, protects private decision events and checks the freshness of decision readback. Local tests passed. Independent qualification, the owner walkthrough, deployment and hosted acceptance are pending.
 

@@ -3,6 +3,7 @@
   "git": {
     "deploymentEnabled": {
       "main": false,
+      "codex/control-center-mobile-preview": false,
       "codex/bob-personal-phase-1-1": false,
       "codex/integrate-backup-coverage": false,
       "codex/daily-continuity": false,
