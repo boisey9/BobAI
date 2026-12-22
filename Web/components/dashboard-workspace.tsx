@@ -53,6 +53,18 @@ export function DashboardWorkspace({
   data, selectedProject, csrfToken, params = {}, reviewFeedback, credentialHint, review = false,
   coreLocation = "Not reported", buildId = "Not reported", showWorkbenchPreview = false, showWorkbenchReads = false,
 }: DashboardProps) {
+  const signOut = (
+    <form action="/api/logout" method="post">
+      <button className="text-button" type="submit">Sign out</button>
+    </form>
+  );
+  const projectLink = workspacePageHref("/projects/new", selectedProject);
+  const workbenchLinks = (
+    <>
+      {showWorkbenchPreview && <a className="secondary-button" href={ownerWorkbenchPath}>Workbench preview</a>}
+      {showWorkbenchReads && <a className="secondary-button" href={ownerWorkbenchReadsPath}>Workbench projects</a>}
+    </>
+  );
   const health = getDashboardHealth(data.status);
   const coreConnected = health.connectivity.state === "healthy";
   const contextReady =
@@ -68,6 +80,12 @@ export function DashboardWorkspace({
     <div className="app-shell workspace-ux">
       <aside className="sidebar">
         <BobMark />
+        <DailyNavigation project={selectedProject} mobile
+          tools={<>
+            <Link className="nav-link" href={projectLink}>New project</Link>
+            {workbenchLinks}
+            {signOut}
+          </>} />
         <DailyNavigation project={selectedProject} />
 
         <div className="sidebar-bottom">
@@ -80,11 +98,7 @@ export function DashboardWorkspace({
               </small>
             </div>
           </div>
-          <form action="/api/logout" method="post">
-            <button className="text-button" type="submit">
-              Sign out
-            </button>
-          </form>
+          {signOut}
         </div>
       </aside>
 
@@ -98,18 +112,17 @@ export function DashboardWorkspace({
             </p>
           </div>
           <div className="topbar-actions">
-            {showWorkbenchPreview && <a className="secondary-button" href={ownerWorkbenchPath}>Workbench preview</a>}
-            {showWorkbenchReads && <a className="secondary-button" href={ownerWorkbenchReadsPath}>Workbench projects</a>}
+            {workbenchLinks}
             <span
               className={`live-pill ${coreConnected ? "is-live" : "is-degraded"}`}
             >
               <span /> Core: {health.connectivity.value}
             </span>
             <Link
-              className="secondary-button"
+              className="secondary-button workspace-refresh"
               href={`/?project=${selectedProject}`}
             >
-              ↻ Refresh workspace
+              <span>↻ Refresh<span className="wide-heading"> workspace</span></span>
             </Link>
           </div>
         </header>
@@ -130,10 +143,9 @@ export function DashboardWorkspace({
                 ))}
               </select>
               <button type="submit">Open</button>
-              <Link className="secondary-button" href={workspacePageHref("/projects/new", selectedProject)}>New project</Link>
+              <Link className="secondary-button" href={projectLink}>New project</Link>
             </div>
           </form>
-          <DailyNavigation project={selectedProject} mobile />
         </div>
 
         <section className="system-location" aria-label="Data location"><div><small>Core destination</small><strong>{coreLocation}</strong></div><div><small>Context &amp; memory</small><strong>{data.status?.memory?.storage === "neon" ? "Neon PostgreSQL" : "Storage not reported"}</strong></div><div><small>File storage</small><strong>Inventory not reported</strong></div><div><small>Web source</small><strong>{buildId}</strong></div></section>

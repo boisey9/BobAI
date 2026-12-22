@@ -45,8 +45,11 @@ export function TodaySummary({ context, administration }: {
     <section className="panel today-panel" id="today" aria-labelledby="today-heading">
       <div className="panel-heading">
         <div>
-          <p className="eyebrow">Today · {today} · Toronto</p>
-          <h2 id="today-heading">A starting point for your day</h2>
+          <p className="eyebrow"><span className="wide-heading">Today · </span>{today} · Toronto</p>
+          <h2 id="today-heading">
+            <span className="wide-heading">A starting point for your day</span>
+            <span className="compact-heading">Today’s work</span>
+          </h2>
           <p>{context?.project.name ?? "Selected workspace"} · Due work first</p>
         </div>
         <a className="secondary-button" href="#task-capture">Add a task</a>
